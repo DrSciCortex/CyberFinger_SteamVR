@@ -136,7 +136,7 @@ The Resonite mods the Windows installer bundles
 repositories and installed with:
 
 ```bash
-./build_resonite_mods.sh --install     # needs git, dotnet-sdk and Resonite; close Resonite first
+./build_resonite_mods.sh --install     # needs git, dotnet-sdk-11.0 and Resonite; close Resonite first
 ```
 
 It builds them against the installed Resonite, then does what the installer does on Windows:

@@ -17,7 +17,7 @@ out as the installer copies it:
 
 and VERSIONS.txt, the commit each mod was built from. Each mod is built from a fresh shallow clone of its GitHub
 repository (default branch) under out/resonite_mods_src/, made anew on every run: the installer gets what is
-pushed, whatever is in local checkouts. Needs git, the .NET SDK and Resonite installed: the mods compile against
+pushed, whatever is in local checkouts. Needs git, the .NET 11 SDK and Resonite installed: the mods compile against
 Resonite's assemblies. The projects find Resonite in Steam's default folder; --resonite names another (on Linux
 the other usual Steam folders are looked in too).
 
@@ -41,10 +41,22 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "bridge", "installer", "resonite_mods")
 CLONES = os.path.join(ROOT, "out", "resonite_mods_src")
 
+# The .NET the engine-side mods are built for, whatever their projects name: Resonite's FrooxEngine runs on it.
+# The renderer plugins stay net472 (Unity's Mono).
+NET = "net11.0"
+
+
+def tfm(framework):
+    """Build properties that make a project build for this framework. Both are needed: NuGet's restore ignores a
+    TargetFramework given on the command line (it restores for TargetFrameworks), and the build of a project
+    that names a single TargetFramework ignores TargetFrameworks."""
+    return [f"-p:TargetFramework={framework}", f"-p:TargetFrameworks={framework}"]
+
+
 # name, clone URL, [(project to build, extra build properties)], [(built file, staged folder)]
 MODS = [
     ("MoreFluxActionsMod", "https://github.com/DrSciCortex/MoreFluxActionsMod",
-     [("MoreFluxActions/MoreFluxActions.csproj", []),
+     [("MoreFluxActions/MoreFluxActions.csproj", [*tfm(NET)]),
       ("MoreFluxActions.Renderer/MoreFluxActions.Renderer.csproj", [])],
      [("MoreFluxActions/bin/Release/MoreFluxActions.dll",
        "BepInEx/plugins/DrSciCortex-MoreFluxActions/MoreFluxActions"),
@@ -54,11 +66,11 @@ MODS = [
      [("SteamVRRoleFix.csproj", [])],
      [("bin/Release/SteamVRRoleFix.dll", "Renderer/BepInEx/plugins/DrSciCortex-SteamVRRoleFix")]),
     ("CyberFingerMod", "https://github.com/DrSciCortex/CyberFingerMod",
-     [("CyberFingerMod/CyberFingerMod.csproj", ["-p:CopyToMods=false"])],
-     [("CyberFingerMod/bin/Release/net10.0-windows/CyberFingerMod.dll", "rml_mods")]),
+     [("CyberFingerMod/CyberFingerMod.csproj", ["-p:CopyToMods=false", *tfm(NET + "-windows")])],
+     [(f"CyberFingerMod/bin/Release/{NET}-windows/CyberFingerMod.dll", "rml_mods")]),
     ("ProximityGrab", "https://github.com/SciCortex/ProximityGrab",
-     [("ProximityGrab/ProximityGrab.csproj", ["-p:CopyToMods=false"])],
-     [("ProximityGrab/bin/Release/net10.0/ProximityGrab.dll", "rml_mods")]),
+     [("ProximityGrab/ProximityGrab.csproj", ["-p:CopyToMods=false", *tfm(NET)])],
+     [(f"ProximityGrab/bin/Release/{NET}/ProximityGrab.dll", "rml_mods")]),
 ]
 
 
@@ -106,11 +118,30 @@ def find_resonite():
 
 
 def gale_profiles():
-    """Gale's Resonite profiles on Linux (the installer's own setup finds them on Windows), Default first."""
-    data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    """Gale's Resonite profiles, Default first."""
+    if sys.platform == "win32":
+        data = os.environ.get("APPDATA", "")
+    else:
+        data = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
     root = os.path.join(data, "com.kesomannen.gale", "resonite", "profiles")
     names = sorted(os.listdir(root), key=lambda n: (n != "Default", n.lower())) if os.path.isdir(root) else []
     return [os.path.join(root, n) for n in names if os.path.isdir(os.path.join(root, n))]
+
+
+def harmony_for_rml_mods(resonite):
+    """The Harmony that CyberFingerMod compiles against when the game has none in rml_libs\\ (its project looks
+    only there): with BepisLoader loading ResoniteModLoader (ResoniteModLoaderLoader), RML uses BepInEx's Harmony,
+    and rml_libs\\0Harmony.dll is moved aside. A Gale profile's, else a BepInEx in the game folder. None when
+    rml_libs\\ has it, or nothing is found."""
+    game = resonite or (os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+                                     "Steam", "steamapps", "common", "Resonite") if sys.platform == "win32" else None)
+    if game and os.path.isfile(os.path.join(game, "rml_libs", "0Harmony.dll")):
+        return None
+    for base in gale_profiles() + ([game] if game else []):
+        dll = os.path.join(base, "BepInEx", "core", "0Harmony.dll")
+        if os.path.isfile(dll):
+            return dll
+    return None
 
 
 def renderer_bepinex_core(resonite, out):
@@ -201,6 +232,12 @@ def main(out, resonite):
     core = renderer_bepinex_core(resonite, out)
     if core:
         common.append("-p:BepInExCore=" + os.path.join(core, ""))
+    harmony = harmony_for_rml_mods(resonite)
+    if harmony:
+        # Loaded after each project file: points a HarmonyLib reference there (the clones stay as pushed)
+        print("Harmony for the RML mods: " + harmony, flush=True)
+        common += ["-p:CustomAfterMicrosoftCommonTargets=" + os.path.join(ROOT, "tools", "harmony_reference.targets"),
+                   "-p:CfHarmonyPath=" + harmony]
     versions = []
     for name, url, projects, outputs in MODS:
         repo = fresh_clone(name, url)

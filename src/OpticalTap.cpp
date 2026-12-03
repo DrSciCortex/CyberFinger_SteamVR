@@ -68,6 +68,15 @@ constexpr int kSlotUpdateSkel = 6;
 // and goes unseen: the callbacks must not submit (ServerProvider republishes
 // from its own thread).
 thread_local int t_nested = 0;
+
+// Detours running on any thread, counted for the whole call (SteamVR's original included: it returns into the
+// detour). RemoveHooks waits for this to reach 0 before the DLL and the tap can go away.
+std::atomic<int> g_inFlight{ 0 };
+struct InFlight {
+    InFlight() { g_inFlight.fetch_add(1, std::memory_order_acq_rel); }
+    ~InFlight() { g_inFlight.fetch_sub(1, std::memory_order_acq_rel); }
+};
+
 struct Outer {
     const bool first = (t_nested++ == 0);
     ~Outer() { --t_nested; }
@@ -90,6 +99,7 @@ struct HookSet {
 
     static vr::EVRInputError CreateBool(vr::IVRDriverInput* self, vr::PropertyContainerHandle_t c,
                                         const char* name, vr::VRInputComponentHandle_t* h) {
+        const InFlight busy;
         const Outer o;
         const vr::EVRInputError e = orig.createBool(self, c, name, h);
         if (o.first && e == vr::VRInputError_None && h && name)
@@ -98,6 +108,7 @@ struct HookSet {
     }
     static vr::EVRInputError UpdateBool(vr::IVRDriverInput* self, vr::VRInputComponentHandle_t h,
                                         bool value, double timeOffset) {
+        const InFlight busy;
         const Outer o;
         bool hold = false;
         if (o.first)
@@ -107,6 +118,7 @@ struct HookSet {
     static vr::EVRInputError CreateScalar(vr::IVRDriverInput* self, vr::PropertyContainerHandle_t c,
                                           const char* name, vr::VRInputComponentHandle_t* h,
                                           vr::EVRScalarType type, vr::EVRScalarUnits units) {
+        const InFlight busy;
         const Outer o;
         const vr::EVRInputError e = orig.createScalar(self, c, name, h, type, units);
         if (o.first && e == vr::VRInputError_None && h && name)
@@ -115,6 +127,7 @@ struct HookSet {
     }
     static vr::EVRInputError UpdateScalar(vr::IVRDriverInput* self, vr::VRInputComponentHandle_t h,
                                           float value, double timeOffset) {
+        const InFlight busy;
         const Outer o;
         if (o.first)
             if (OpticalTap* t = g_tap.load(std::memory_order_acquire)) t->OnUpdateInput(h, value);
@@ -124,6 +137,7 @@ struct HookSet {
                                         const char* name, const char* skeletonPath, const char* basePosePath,
                                         vr::EVRSkeletalTrackingLevel level, const vr::VRBoneTransform_t* grip,
                                         uint32_t gripCount, vr::VRInputComponentHandle_t* h) {
+        const InFlight busy;
         const Outer o;
         const vr::EVRInputError e = orig.createSkel(self, c, name, skeletonPath, basePosePath, level, grip, gripCount, h);
         if (o.first && e == vr::VRInputError_None && h)
@@ -134,6 +148,7 @@ struct HookSet {
     static vr::EVRInputError UpdateSkel(vr::IVRDriverInput* self, vr::VRInputComponentHandle_t h,
                                         vr::EVRSkeletalMotionRange range, const vr::VRBoneTransform_t* bones,
                                         uint32_t count) {
+        const InFlight busy;
         const Outer o;
         if (o.first)
             if (OpticalTap* t = g_tap.load(std::memory_order_acquire)) t->OnUpdateSkeleton(h, range, bones, count);
@@ -151,6 +166,7 @@ struct PoseHook {
 
     static void PoseUpdated(vr::IVRServerDriverHost* self, uint32_t device, const vr::DriverPose_t& pose,
                             uint32_t size) {
+        const InFlight busy;
         orig(self, device, pose, size);
         if (OpticalTap* t = g_tap.load(std::memory_order_acquire)) t->OnPoseUpdated(device, pose, size);
     }
@@ -309,10 +325,25 @@ void OpticalTap::RemoveHooks() {
     if (!g_tap.load()) return;
     g_tap.store(nullptr, std::memory_order_release);
 #ifdef _WIN32
+    // No new calls enter a detour after this (MinHook also moves a thread caught at a detour's first
+    // instructions back into the original function).
     MH_DisableHook(MH_ALL_HOOKS);
-    // Let detours already in flight on other threads return through their trampolines.
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    MH_Uninitialize();
+    // Wait for the detours already running on other drivers' threads to return, up to 5 s.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (g_inFlight.load(std::memory_order_acquire) != 0 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const int stuck = g_inFlight.load(std::memory_order_acquire);
+    if (stuck == 0) {
+        MH_Uninitialize();
+    } else {
+        // A thread still in a detour would return into our code: keep the DLL loaded for the rest of the process,
+        // and the trampolines it may return through, rather than crash vrserver.
+        HMODULE self = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&g_tap), &self);
+        DriverLog("OpticalTap: %d hooked call(s) still running after 5 s: the driver stays loaded until vrserver "
+                  "exits\n", stuck);
+    }
 #endif
     m_hooksActive = false;
     m_poseHookActive = false;

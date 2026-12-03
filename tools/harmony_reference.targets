@@ -1,0 +1,16 @@
+<!--
+SPDX-FileCopyrightText: 2026 DrSciCortex
+
+SPDX-License-Identifier: GPL-3.0-only
+-->
+<!-- Imported after a mod's project by tools/stage_resonite_mods.py (CustomAfterMicrosoftCommonTargets), which sets
+     CfHarmonyPath only when the game's rml_libs\ has no 0Harmony.dll: with BepisLoader loading ResoniteModLoader, RML
+     uses BepInEx's Harmony (a Gale profile's BepInEx\core\0Harmony.dll), and rml_libs\0Harmony.dll is moved aside.
+     A project referencing Harmony as HarmonyLib then compiles against that. Other projects are untouched. -->
+<Project>
+  <ItemGroup Condition="'$(CfHarmonyPath)' != ''">
+    <Reference Update="HarmonyLib">
+      <HintPath>$(CfHarmonyPath)</HintPath>
+    </Reference>
+  </ItemGroup>
+</Project>

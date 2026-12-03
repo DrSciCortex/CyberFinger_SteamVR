@@ -10,7 +10,7 @@
 #   ./build_resonite_mods.sh [--install] [--profile NAME] [--resonite FOLDER] [--out FOLDER]
 #
 # Each is a fresh clone of what is pushed, built against the installed Resonite, and staged in out/resonite_mods
-# (or --out) in the layout the installer uses. Needs git, the .NET SDK (dotnet-sdk) and Resonite. The building is
+# (or --out) in the layout the installer uses. Needs git, the .NET 11 SDK (dotnet-sdk-11.0) and Resonite. The building is
 # tools/stage_resonite_mods.py's, which also stages them for the installer.
 #
 # --install then
