@@ -38,12 +38,18 @@
 
 namespace cf {
 
+// Hand-role priority (hand_selection_priority): SteamVR gives each hand role to the device declaring the highest.
+// Above the hand-tracking devices CyberFinger builds on: Steam Link's hands declare -1, Frame Hands' 1000000.
+constexpr int32_t kDefaultHandPriority = 10000000;
+// Controller types of headset hand-tracking devices (tap_controller_types): Steam Link, Virtual Desktop, Frame Hands.
+constexpr const char* kDefaultHandSourceTypes = "svl_hand_interaction_augmented|vd_hand_controller|framehands_hand";
+
 class CyberFingerController final : public vr::ITrackedDeviceServerDriver {
 public:
     struct Config {
         std::string serial;
         vr::EVRSkeletalTrackingLevel trackingLevel = vr::VRSkeletalTracking_Full;
-        int32_t handPriority = 1000;
+        int32_t handPriority = kDefaultHandPriority;
         double  grabTapTime = 0.2;          // s: a shorter grip press latches /input/grab (0 = never)
         uint8_t maskA = kBtnStartSelect;    // CyberFinger buttons driving /input/a/click
         uint8_t maskB = kBtnMenu;           // … /input/b/click (context menu, like Touch B/Y)

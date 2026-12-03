@@ -24,6 +24,9 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(cfp.CONTEXT_SIZE, 2200)
         self.assertEqual(cfp.HAPTIC_SIZE, 36)
         self.assertEqual(cfp.IMU_SIZE, 96)
+        self.assertEqual(cfp.SOURCE_ENTRY.size, 104)
+        self.assertEqual(cfp.SOURCES_SIZE, 1692)
+        self.assertEqual(cfp.OVERRIDE_SIZE, 120)
 
     def test_magics(self):
         self.assertEqual(cfp.MAGIC_LEGACY, 0x50474643)       # the value the old driver used for 'CFGP'
@@ -101,6 +104,29 @@ class ProtocolTest(unittest.TestCase):
         self.assertEqual(d["accels"][2], (-7, -8, -9))
         self.assertFalse(cfp.unpack_imu(cfp.pack_imu(0, 1, cfp.IMU_BODY1, quats))["has_accel"])
         self.assertIsNone(cfp.unpack_imu(cfp.golden_vectors()[0]))       # a CFG2 packet is not an IMU packet
+
+    def test_override(self):
+        pkt = cfp.pack_override(3, "FrameHands-Left", "")
+        self.assertEqual(len(pkt), cfp.OVERRIDE_SIZE)
+        self.assertEqual(struct.pack("<I", cfp.MAGIC_OVERRIDE), b"CFSO")
+        self.assertEqual(cfp.unpack_override(pkt), ["FrameHands-Left", ""])
+        # A serial too long for the field is cut, and stays NUL-terminated for the driver.
+        long = "x" * 100
+        self.assertEqual(cfp.unpack_override(cfp.pack_override(1, long, long))[0], long[:cfp.SOURCE_NAME_LEN - 1])
+        self.assertIsNone(cfp.unpack_override(cfp.golden_vectors()[0]))
+
+    def test_source_list(self):
+        sources = [{"serial": f"dev{i}", "type": "t", "hand": i & 1, "level": 2, "updating": True, "age_ms": i}
+                   for i in range(cfp.MAX_SOURCES + 3)]
+        d = cfp.unpack_source_list(cfp.pack_source_list(8, sources, (True, False)))
+        self.assertEqual(len(d["sources"]), cfp.MAX_SOURCES)     # what fits
+        self.assertEqual(d["override_active"], [True, False])
+        self.assertEqual(d["sources"][3], {"serial": "dev3", "type": "t", "hand": 1, "level": 2, "updating": True,
+                                           "followed": False, "known_hand": False, "age_ms": 3})
+        g = cfp.unpack_source_list(cfp.golden_vectors()[5])
+        self.assertEqual(g["sources"][1]["type"], "knuckles")
+        self.assertTrue(g["sources"][1]["followed"])
+        self.assertIsNone(cfp.unpack_source_list(cfp.golden_vectors()[2]))   # a CFOP packet is not a source list
 
     def test_golden_vectors_file_is_current(self):
         """tests/protocol_vectors.bin (read by driver_tests.cpp) must match cf_protocol.py."""

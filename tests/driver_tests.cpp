@@ -22,6 +22,7 @@
 #include <fstream>
 #include <vector>
 #include "BoneData.h"
+#include "CyberFingerController.h"
 #include "MathUtil.h"
 #include "Protocol.h"
 #include "ImuFusion.h"
@@ -56,8 +57,8 @@ static void TestProtocol(const char* path) {
         f.read(reinterpret_cast<char*>(p.data()), len);
         pkts.push_back(std::move(p));
     }
-    CHECK(pkts.size() == 5);
-    if (pkts.size() != 5) return;
+    CHECK(pkts.size() == 7);
+    if (pkts.size() != 7) return;
 
     CHECK(pkts[0].size() == sizeof(CyberFingerPacket));
     CyberFingerPacket g;
@@ -140,6 +141,34 @@ static void TestProtocol(const char* path) {
     CHECK(im.accel[0][2] == 2048);
     CHECK(im.accel[2][1] == 300);
     CHECK(im.accel[2][2] == -2048);
+
+    CHECK(pkts[5].size() == sizeof(SourceListPacket));
+    SourceListPacket sl;
+    std::memcpy(&sl, pkts[5].data(), sizeof(sl));
+    CHECK(sl.h.magic == kMagicSources);
+    CHECK(sl.h.hand == 0xFF);
+    CHECK(sl.h.seq == 9);
+    CHECK(sl.count == 2);
+    CHECK(sl.override_active[0] == 0 && sl.override_active[1] == 1);
+    CHECK(std::strcmp(sl.entries[0].serial, "FrameHands-Left") == 0);
+    CHECK(std::strcmp(sl.entries[0].type, "framehands_hand") == 0);
+    CHECK(sl.entries[0].hand == 0);
+    CHECK(sl.entries[0].level == 2);
+    CHECK(sl.entries[0].flags == (kSrcUpdating | kSrcKnownHand));
+    CHECK(sl.entries[0].age_ms == 12);
+    CHECK(std::strcmp(sl.entries[1].serial, "LHR-1234ABCD") == 0);
+    CHECK(sl.entries[1].hand == 1);
+    CHECK(sl.entries[1].level == 1);
+    CHECK(sl.entries[1].flags == kSrcFollowed);
+    CHECK(sl.entries[1].age_ms == 3000);
+
+    CHECK(pkts[6].size() == sizeof(OverridePacket));
+    OverridePacket ov;
+    std::memcpy(&ov, pkts[6].data(), sizeof(ov));
+    CHECK(ov.h.magic == kMagicOverride);
+    CHECK(ov.h.seq == 4);
+    CHECK(ov.serial[0][0] == '\0');
+    CHECK(std::strcmp(ov.serial[1], "LHR-1234ABCD") == 0);
 }
 
 static void TestGestures() {
@@ -765,6 +794,10 @@ static void TestSplitList() {
     CHECK(l.size() == 2 && l[0] == "svl_hand_interaction_augmented" && l[1] == "vd_hand_controller");
     CHECK(SplitList("").empty());
     CHECK(Lower("Svl_Hand") == "svl_hand");
+    // The default hand sources include every supported headset's, Frame Hands' among them.
+    const std::vector<std::string> d = SplitList(kDefaultHandSourceTypes);
+    CHECK(d.size() == 3 && d[2] == "framehands_hand");
+    CHECK(kDefaultHandPriority > 1000000);   // above Frame Hands' hand priority
 }
 
 int main(int argc, char** argv) {

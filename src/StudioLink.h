@@ -7,15 +7,17 @@
 // ═══════════════════════════════════════════════════════════════════════════
 // StudioLink.h — UDP link to the bridge (CyberFinger GUI)
 //
-// Receives CyberFinger input (CFG2, legacy CFGP), fused hand state (CFHS) and raw
-// CyberFinger IMU data (CFIM, during captures) on the driver port; sends the context
-// stream (CFOP) to the bridge's port.
+// Receives CyberFinger input (CFG2, legacy CFGP), fused hand state (CFHS), raw
+// CyberFinger IMU data (CFIM, during captures) and the hand tracking override (CFSO)
+// on the driver port; sends the context stream (CFOP), haptics (CFHP) and the hand
+// skeleton sources (CFSL) to the bridge's port.
 // ═══════════════════════════════════════════════════════════════════════════
 
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <string>
 #include <thread>
 #include "Protocol.h"
 
@@ -39,6 +41,12 @@ struct HandStateSample {
     HandStatePacket pkt{};
 };
 
+// The bridge's hand tracking override (CFSO): the skeleton source per hand, empty = automatic.
+struct SourceOverride {
+    double      arrival = -1e9;   // NowSeconds() of the latest CFSO
+    std::string serial[2];
+};
+
 class StudioLink {
 public:
     StudioLink();
@@ -53,7 +61,9 @@ public:
 
     CyberFingerState CyberFinger(int hand) const;
     HandStateSample HandState(int hand) const;
+    SourceOverride Override() const;
     void SendContext(const ContextPacket& pkt);
+    void SendSources(const SourceListPacket& pkt);
     void SendHaptic(int hand, float durationSeconds, float frequency, float amplitude);
 
     uint64_t CyberFingerPackets() const { return m_cyberFingerPackets.load(); }
@@ -78,6 +88,7 @@ private:
     mutable std::mutex m_lock;
     CyberFingerState      m_cyberFinger[2];
     HandStateSample m_handState[2];
+    SourceOverride  m_override;
 
     ImuSink m_imuSink;
 

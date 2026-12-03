@@ -10,6 +10,8 @@
   CFHP  driver → bridge  haptic vibration request from an application         (unpack_haptic)
   CFIM  bridge → driver  raw CyberFinger IMU slots, one per BLE report: the driver's IMU fusion
                          and its captures                                       (pack_imu)
+  CFSL  driver → bridge  the hand skeletons other drivers publish, once a second (unpack_source_list)
+  CFSO  bridge → driver  hand tracking override: the skeleton source per hand  (pack_override)
 
 Little-endian, packed; the driver listens on 127.0.0.1:27015 and sends CFOP to 127.0.0.1:27016.
 tests/ keep this module and the C++ header in sync:  python cf_protocol.py --write-vectors <file>
@@ -35,7 +37,17 @@ MAGIC_HAND_STATE = _magic("CFHS")
 MAGIC_CONTEXT = _magic("CFOP")
 MAGIC_HAPTIC = _magic("CFHP")
 MAGIC_IMU = _magic("CFIM")
+MAGIC_SOURCES = _magic("CFSL")
+MAGIC_OVERRIDE = _magic("CFSO")
 MAGIC_LEGACY = _magic("CFGP")
+
+MAX_SOURCES = 16        # CFSL entries
+SOURCE_NAME_LEN = 48    # serial / controller type, NUL-padded
+
+# CFSL entry flags
+SRC_UPDATING, SRC_FOLLOWED, SRC_KNOWN_HAND = 0x1, 0x2, 0x4
+# vr::EVRSkeletalTrackingLevel
+TRACKING_LEVEL_NAMES = {0: "estimated", 1: "partial", 2: "full"}
 
 # Firmware button bits
 BTN_TRIGGER, BTN_GRIP, BTN_C, BTN_D, BTN_E, BTN_MENU, BTN_STICK, BTN_STSEL = (
@@ -63,6 +75,9 @@ TAP_HEAD = struct.Struct("<BBBBBBxxI3f4f3f3f")
 CONTEXT_BODY = struct.Struct("<BBBB3f4f3f3fII")
 HAPTIC_BODY = struct.Struct("<3f")
 IMU_BODY = struct.Struct("<BB2x12f9h2x")
+SOURCE_ENTRY = struct.Struct(f"<{SOURCE_NAME_LEN}s{SOURCE_NAME_LEN}sBBBxI")
+SOURCES_HEAD = struct.Struct("<BBBx")
+OVERRIDE_BODY = struct.Struct(f"<{SOURCE_NAME_LEN}s{SOURCE_NAME_LEN}s")
 
 CYBERFINGER_SIZE = HEADER.size + CYBERFINGER_BODY.size                                       # 34
 HAND_STATE_SIZE = HEADER.size + HAND_BODY.size + NUM_BONES * BONE.size           # 1140
@@ -70,8 +85,10 @@ TAP_SIZE = TAP_HEAD.size + NUM_BONES * BONE.size                                
 CONTEXT_SIZE = HEADER.size + CONTEXT_BODY.size + 2 * TAP_SIZE                    # 2200
 HAPTIC_SIZE = HEADER.size + HAPTIC_BODY.size                                     # 36
 IMU_SIZE = HEADER.size + IMU_BODY.size                                           # 96
-assert (CYBERFINGER_SIZE, HAND_STATE_SIZE, TAP_SIZE, CONTEXT_SIZE, HAPTIC_SIZE, IMU_SIZE) == \
-    (34, 1140, 1056, 2200, 36, 96)
+SOURCES_SIZE = HEADER.size + SOURCES_HEAD.size + MAX_SOURCES * SOURCE_ENTRY.size  # 1692
+OVERRIDE_SIZE = HEADER.size + OVERRIDE_BODY.size                                 # 120
+assert (CYBERFINGER_SIZE, HAND_STATE_SIZE, TAP_SIZE, CONTEXT_SIZE, HAPTIC_SIZE, IMU_SIZE, SOURCE_ENTRY.size,
+        SOURCES_SIZE, OVERRIDE_SIZE) == (34, 1140, 1056, 2200, 36, 96, 104, 1692, 120)
 
 
 def now_us():
@@ -199,6 +216,70 @@ def unpack_imu(data):
             "quats": [v[2:6], v[6:10], v[10:14]], "accels": [v[14:17], v[17:20], v[20:23]]}
 
 
+def _name_bytes(s):
+    """A serial or controller type as a NUL-padded field (UTF-8, cut to fit, always NUL-terminated)."""
+    return (s or "").encode("utf-8")[:SOURCE_NAME_LEN - 1]
+
+
+def _name_str(b):
+    return b.split(b"\0", 1)[0].decode("utf-8", "replace")
+
+
+def pack_override(seq, serial_left="", serial_right=""):
+    """CFSO: the skeleton source each hand follows ("" = automatic). The driver drops an override it hasn't heard
+    again within a few seconds, so the sender repeats it (once a second)."""
+    return _header(MAGIC_OVERRIDE, 0xFF, seq) + OVERRIDE_BODY.pack(_name_bytes(serial_left),
+                                                                   _name_bytes(serial_right))
+
+
+def unpack_override(data):
+    """CFSO → [serial_left, serial_right] (tests and tools), or None."""
+    if len(data) < OVERRIDE_SIZE:
+        return None
+    h = unpack_header(data)
+    if h["magic"] != MAGIC_OVERRIDE or h["version"] != VERSION:
+        return None
+    left, right = OVERRIDE_BODY.unpack_from(data, HEADER.size)
+    return [_name_str(left), _name_str(right)]
+
+
+def pack_source_list(seq, sources, override_active=(False, False)):
+    """CFSL (sent by the driver; packed here for tests and tools). sources: dicts as unpack_source_list returns."""
+    out = bytearray(SOURCES_SIZE)
+    out[:HEADER.size] = _header(MAGIC_SOURCES, 0xFF, seq)
+    sources = list(sources)[:MAX_SOURCES]
+    SOURCES_HEAD.pack_into(out, HEADER.size, len(sources), int(bool(override_active[0])),
+                           int(bool(override_active[1])))
+    off = HEADER.size + SOURCES_HEAD.size
+    for s in sources:
+        flags = ((SRC_UPDATING if s.get("updating") else 0) | (SRC_FOLLOWED if s.get("followed") else 0)
+                 | (SRC_KNOWN_HAND if s.get("known_hand") else 0))
+        SOURCE_ENTRY.pack_into(out, off, _name_bytes(s["serial"]), _name_bytes(s.get("type", "")), s["hand"] & 1,
+                               s.get("level", 0) & 0xFF, flags, int(s.get("age_ms", 0)) & 0xFFFFFFFF)
+        off += SOURCE_ENTRY.size
+    return bytes(out)
+
+
+def unpack_source_list(data):
+    """CFSL → {"override_active": [l, r], "sources": [{serial, type, hand, level, updating, followed, known_hand,
+    age_ms}, ...]}, or None."""
+    if len(data) < SOURCES_SIZE:
+        return None
+    h = unpack_header(data)
+    if h["magic"] != MAGIC_SOURCES or h["version"] != VERSION:
+        return None
+    count, ov_left, ov_right = SOURCES_HEAD.unpack_from(data, HEADER.size)
+    sources = []
+    off = HEADER.size + SOURCES_HEAD.size
+    for _ in range(min(count, MAX_SOURCES)):
+        serial, ctype, hand, level, flags, age_ms = SOURCE_ENTRY.unpack_from(data, off)
+        off += SOURCE_ENTRY.size
+        sources.append({"serial": _name_str(serial), "type": _name_str(ctype), "hand": hand & 1, "level": level,
+                        "updating": bool(flags & SRC_UPDATING), "followed": bool(flags & SRC_FOLLOWED),
+                        "known_hand": bool(flags & SRC_KNOWN_HAND), "age_ms": age_ms})
+    return {"seq": h["seq"], "override_active": [bool(ov_left), bool(ov_right)], "sources": sources}
+
+
 def unpack_hand_state(data):
     """CFHS → dict (tests and tools)."""
     if len(data) < HAND_STATE_SIZE:
@@ -233,7 +314,13 @@ def golden_vectors():
     imu = fixed_time(pack_imu(0, 1000, IMU_BODY1 | IMU_JOINT,
                               [(1, 0, 0, 0), (1, 0, 0, 0), (0.5, -0.5, 0.5, -0.5)],
                               [(10, -20, 2048), (0, 0, 0), (-7, 300, -2048)], age_us=4321))
-    return [cyberfinger, hand, bytes(ctx), haptic, imu]
+    sources = fixed_time(pack_source_list(9, [
+        {"serial": "FrameHands-Left", "type": "framehands_hand", "hand": 0, "level": 2, "updating": True,
+         "known_hand": True, "age_ms": 12},
+        {"serial": "LHR-1234ABCD", "type": "knuckles", "hand": 1, "level": 1, "followed": True, "age_ms": 3000},
+    ], override_active=(False, True)))
+    override = fixed_time(pack_override(4, "", "LHR-1234ABCD"))
+    return [cyberfinger, hand, bytes(ctx), haptic, imu, sources, override]
 
 
 def write_vectors(path):

@@ -16,6 +16,10 @@
 //   CFHP  driver → bridge  haptic vibration request from an application
 //   CFIM  bridge → driver  raw CyberFinger IMU slots, one per BLE report (the
 //                          driver's own IMU fusion, and its captures)
+//   CFSL  driver → bridge  the hand skeletons other drivers publish, once a second
+//                          (what the bridge's hand tracking override offers)
+//   CFSO  bridge → driver  the hand tracking override: the skeleton source per hand,
+//                          resent every second (lapses without it)
 //   CFGP  legacy CyberFinger packet (12 bytes, no header), still accepted
 // ═══════════════════════════════════════════════════════════════════════════
 
@@ -33,9 +37,13 @@ constexpr uint32_t kMagicHandState = Magic('C', 'F', 'H', 'S');
 constexpr uint32_t kMagicContext   = Magic('C', 'F', 'O', 'P');
 constexpr uint32_t kMagicHaptic    = Magic('C', 'F', 'H', 'P');
 constexpr uint32_t kMagicImu       = Magic('C', 'F', 'I', 'M');
+constexpr uint32_t kMagicSources   = Magic('C', 'F', 'S', 'L');
+constexpr uint32_t kMagicOverride  = Magic('C', 'F', 'S', 'O');
 constexpr uint32_t kMagicLegacy    = Magic('C', 'F', 'G', 'P');
 constexpr uint8_t  kVersion        = 1;
 constexpr int      kNumBones       = 31;
+constexpr int      kMaxSources     = 16;   // CFSL entries
+constexpr int      kSourceNameLen  = 48;   // serial / controller type, NUL-padded (truncated if longer)
 
 // Firmware button bits (current "VR mode" firmware layout).
 enum CyberFingerButton : uint8_t {
@@ -72,6 +80,14 @@ enum ImuSlot : uint8_t {
     kImuBody1 = 0x01,
     kImuBody2 = 0x02,         // same spot as body 1, other chip
     kImuJoint = 0x04,
+};
+
+// CFSL entry flags
+enum SourceFlags : uint8_t {
+    kSrcUpdating  = 0x01,     // its skeleton updated within the last second
+    kSrcFollowed  = 0x02,     // the driver follows it for this hand right now
+    kSrcKnownHand = 0x04,     // a known hand-tracking device (tap_controller_types, tap_serial_*): followed without
+                              // an override
 };
 
 // Per-hand driver output mode, reported in CFOP.
@@ -172,6 +188,29 @@ struct ImuPacket {            // 'CFIM': seq = the CyberFinger report's; age_us 
     uint8_t reserved1[2];
 };
 
+struct SourceEntry {          // one hand skeleton another driver publishes
+    char     serial[kSourceNameLen];  // its device's Prop_SerialNumber
+    char     type[kSourceNameLen];    // its device's Prop_ControllerType
+    uint8_t  hand;            // 0 left, 1 right (its skeleton path)
+    uint8_t  level;           // vr::EVRSkeletalTrackingLevel: 0 estimated, 1 partial, 2 full
+    uint8_t  flags;           // SourceFlags
+    uint8_t  reserved;
+    uint32_t age_ms;          // since its last skeleton update (capped)
+};
+
+struct SourceListPacket {     // 'CFSL', hand = 0xFF
+    Header      h;
+    uint8_t     count;                // entries used
+    uint8_t     override_active[2];   // per hand: the driver applies a CFSO override
+    uint8_t     reserved;
+    SourceEntry entries[kMaxSources];
+};
+
+struct OverridePacket {       // 'CFSO', hand = 0xFF
+    Header h;
+    char   serial[2][kSourceNameLen]; // per hand: the source to follow; empty = automatic
+};
+
 struct LegacyCyberFingerPacket {    // 'CFGP' (no header)
     uint32_t magic;
     uint8_t  hand;
@@ -191,6 +230,9 @@ static_assert(sizeof(TapHand) == 1056, "TapHand layout");
 static_assert(sizeof(ContextPacket) == 2200, "ContextPacket layout");
 static_assert(sizeof(HapticPacket) == 36, "HapticPacket layout");
 static_assert(sizeof(ImuPacket) == 96, "ImuPacket layout");
+static_assert(sizeof(SourceEntry) == 104, "SourceEntry layout");
+static_assert(sizeof(SourceListPacket) == 1692, "SourceListPacket layout");
+static_assert(sizeof(OverridePacket) == 120, "OverridePacket layout");
 static_assert(sizeof(LegacyCyberFingerPacket) == 12, "LegacyCyberFingerPacket layout");
 
 } // namespace cf

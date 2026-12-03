@@ -86,10 +86,10 @@ vr::EVRInitError ServerProvider::Init(vr::IVRDriverContext* pDriverContext) {
     m_tapEnabled = SettingBool("optical_tap", true);
     m_tap = std::make_unique<OpticalTap>();
     const std::string handTypes =
-        SettingString("tap_controller_types", "svl_hand_interaction_augmented|vd_hand_controller");
+        SettingString("tap_controller_types", kDefaultHandSourceTypes);
     m_handSourceTypes = SplitList(handTypes);
     m_tap->Configure(SettingString("tap_serial_left", "Hand_Left"), SettingString("tap_serial_right", "Hand_Right"),
-                     handTypes, serialL, serialR, SettingInt("hand_selection_priority", 1000));
+                     handTypes, serialL, serialR, SettingInt("hand_selection_priority", kDefaultHandPriority));
     if (m_tapEnabled && SettingBool("optical_tap_hook", true)) {
         if (!m_tap->InstallHooks(pDriverContext))
             DriverLog("Optical tap: skeleton hook unavailable; using headset hand poses only\n");
@@ -114,7 +114,7 @@ vr::EVRInitError ServerProvider::Init(vr::IVRDriverContext* pDriverContext) {
         CyberFingerController::Config cfg;
         cfg.serial = hand ? serialR : serialL;
         cfg.trackingLevel = ParseTrackingLevel(SettingString("skeletal_tracking_level", "full"));
-        cfg.handPriority = SettingInt("hand_selection_priority", 1000);
+        cfg.handPriority = SettingInt("hand_selection_priority", kDefaultHandPriority);
         cfg.grabTapTime = std::max(0, SettingInt("grab_tap_ms", 200)) / 1000.0;
         cfg.maskA = ParseButtons(SettingString("button_a", "STSEL"));
         cfg.maskB = ParseButtons(SettingString("button_b", "MENU"));
@@ -184,6 +184,7 @@ void ServerProvider::RunFrame() {
 
     vr::TrackedDevicePose_t poses[vr::k_unMaxTrackedDeviceCount];
     vr::VRServerDriverHost()->GetRawTrackedDevicePoses(0.f, poses, vr::k_unMaxTrackedDeviceCount);
+    PollOverride(NowSeconds());
     if (m_tapEnabled) m_tap->Update(poses, vr::k_unMaxTrackedDeviceCount);
 
     const double now = NowSeconds();
@@ -278,6 +279,10 @@ void ServerProvider::RunFrame() {
     if (now >= m_nextContext) {
         m_nextContext = now + 1.0 / 120.0;
         SendContext(poses, tap, now);
+    }
+    if (m_tapEnabled && now >= m_nextSources) {
+        m_nextSources = now + 1.0;
+        SendSources();
     }
     if (now >= m_nextStatus) {
         m_nextStatus = now + 10.0;
@@ -417,6 +422,15 @@ void ServerProvider::ScanOtherControllers(double now) {
             m_handSources.push_back(c);
             continue;
         }
+        // A device the bridge's override follows is a hand source too, whatever its type: never a controller to hand
+        // the hand over to.
+        if (!m_override[0].empty() || !m_override[1].empty()) {
+            const std::string serial = props->GetStringProperty(c, vr::Prop_SerialNumber_String);
+            if (!serial.empty() && (serial == m_override[0] || serial == m_override[1])) {
+                m_handSources.push_back(c);
+                continue;
+            }
+        }
         vr::ETrackedPropertyError err = vr::TrackedProp_Success;
         if (props->GetInt32Property(c, vr::Prop_DeviceClass_Int32, &err) != vr::TrackedDeviceClass_Controller ||
             err != vr::TrackedProp_Success)
@@ -444,10 +458,12 @@ void ServerProvider::UpdateHandoff(const vr::TrackedDevicePose_t* poses, const T
     for (int h = 0; h < 2; ++h) {
         if (!m_controller[h]) continue;
         const char* serial = m_controller[h]->Serial().c_str();
-        if (!m_yieldSetting || !m_active) {
+        // The bridge's hand tracking override switches the handoff off for its hand: that hand follows the chosen
+        // device until the override is turned off.
+        if (!m_yieldSetting || !m_active || !m_override[h].empty()) {
             if (m_yield[h]) {
-                DriverLog("[%s] taking the hand back (yield_to_controllers or active changed); IMU fusion starts over\n",
-                          serial);
+                DriverLog("[%s] taking the hand back (yield_to_controllers, active or the hand tracking override "
+                          "changed); IMU fusion starts over\n", serial);
                 ColdStartImu(h);
             }
             m_yield[h] = false;
@@ -711,6 +727,52 @@ void ServerProvider::OnHaptic(const vr::VREvent_HapticVibration_t& hv) {
                       hv.fDurationSeconds, hv.fFrequency, hv.fAmplitude);
         }
     }
+}
+
+// The bridge's hand tracking override (CFSO), while it keeps sending it: the bridge repeats it every second, so one
+// it stopped sending (closed, crashed, switched to gamepad mode) lapses and the hands go back to automatic. Frame loop.
+void ServerProvider::PollOverride(double now) {
+    constexpr double kOverrideTimeout = 3.0;
+    const SourceOverride o = m_link.Override();
+    const bool live = now - o.arrival < kOverrideTimeout;
+    bool changed = false;
+    for (int hand = 0; hand < 2; ++hand) {
+        const std::string serial = live ? o.serial[hand] : std::string();
+        if (serial == m_override[hand]) continue;
+        if (serial.empty() && !live && !m_override[hand].empty())
+            DriverLog("[%s] hand tracking override lapsed: the bridge stopped sending it\n", hand ? "right" : "left");
+        m_override[hand] = serial;
+        if (m_tap) m_tap->SetOverride(hand, serial);
+        changed = true;
+    }
+    if (changed) m_fastScanUntil = now + 1.0;   // reclassify the devices (ScanOtherControllers) at once
+}
+
+// The hand skeletons other drivers publish (CFSL), for the bridge's override choice. Once a second.
+void ServerProvider::SendSources() {
+    SourceListPacket pkt{};
+    pkt.h.magic = kMagicSources;
+    pkt.h.version = kVersion;
+    pkt.h.hand = 0xFF;
+    pkt.h.seq = ++m_sourcesSeq;
+    pkt.h.t_send_us = NowMicros();
+    for (int hand = 0; hand < 2; ++hand) pkt.override_active[hand] = m_override[hand].empty() ? 0 : 1;
+    // NUL-padded, cut to fit (the packet is zeroed, so the last byte stays NUL).
+    const auto copyName = [](char (&dst)[kSourceNameLen], const std::string& src) {
+        std::memcpy(dst, src.data(), std::min(src.size(), sizeof(dst) - 1));
+    };
+    for (const OpticalTap::SourceInfo& s : m_tap->Sources()) {
+        if (pkt.count >= kMaxSources) break;
+        SourceEntry& e = pkt.entries[pkt.count++];
+        copyName(e.serial, s.serial);
+        copyName(e.type, s.controllerType);
+        e.hand = uint8_t(s.hand & 1);
+        e.level = uint8_t(std::clamp(s.level, 0, 255));
+        e.flags = uint8_t((s.age < 1.0 ? kSrcUpdating : 0) | (s.followed ? kSrcFollowed : 0) |
+                          (s.knownHand ? kSrcKnownHand : 0));
+        e.age_ms = uint32_t(std::clamp(s.age * 1000.0, 0.0, 4.0e9));
+    }
+    m_link.SendSources(pkt);
 }
 
 void ServerProvider::SendContext(const vr::TrackedDevicePose_t* poses, const TapHandSnapshot tap[2], double now) {

@@ -14,7 +14,7 @@ mod for Resonite) and where each is documented. The user manual is in [docs/manu
 ## How it works
 
 - The driver adds two controllers, `CYBERFINGER_L` and `CYBERFINGER_R`, which take the left/right hand roles
-  (Steam Link's hand devices declare hand priority −1, CyberFinger 1000). Apps see CyberFinger, not a second
+  (Steam Link's hand devices declare hand priority −1, Frame Hands' 1000000, CyberFinger 10000000). Apps see CyberFinger, not a second
   pair of Steam Link hands.
 - **Pose and fingers**, per hand, from the first source available:
   - **FUSED** — an externally fused hand (`CFHS`), sent over UDP; no bridge here sends it
@@ -22,7 +22,10 @@ mod for Resonite) and where each is documented. The user manual is in [docs/manu
   - **PASSTHROUGH** — the headset's own hand tracking as streamed by Steam Link or Virtual Desktop,
     captured inside vrserver by observe-only hooks on the streamer's pose and skeleton updates. Each update
     is republished the moment the streamer submits it, with its own timing, so apps get the same stream as
-    from the streamer's hands;
+    from the streamer's hands. Only known hand-tracking devices are followed (`tap_controller_types`), unless the
+    bridge's **hand tracking override** (Skeleton tab, with *Show advanced* on) names another driver's hand skeleton for a hand: then that
+    one, whatever it is, and no handoff to controllers for that hand until the override is turned off. The override
+    lasts while the bridge runs in VR mode and lapses a few seconds after it stops;
   - **NO_POSE** — nothing tracks the hand: the pose is reported invalid, buttons keep working.
 - **The pink wrist buttons** (firmware 1.3.3+), `/input/pink` on each hand: the left one opens the SteamVR dashboard
   (through the dashboard's binding, so it can be rebound). The right one is the bridge's "Right pink button"
@@ -118,7 +121,8 @@ Then:
 
 1. Stream with hand tracking on. **Steam Link:** keep *Enable Hand Tracking Passthrough* on in its SteamVR
    settings. **Virtual Desktop:** nothing to set; CyberFinger follows VD's hand devices (`HANDL`/`HANDR`, type
-   `vd_hand_controller`).
+   `vd_hand_controller`). **Steam Frame:** with the Frame Hands driver installed, CyberFinger follows its hands
+   (`FrameHands-Left`/`-Right`, type `framehands_hand`); keep Frame Hands' `share_with_controllers` at `0`.
 2. Start SteamVR. *Settings → Startup/Shutdown → Manage Add-ons* should list `cyberfinger` as on.
 3. For Resonite, install its mods (what each does is under [Application support](#application-support)):
    [MoreFluxActions](https://github.com/DrSciCortex/MoreFluxActionsMod) with its renderer part,
@@ -518,11 +522,11 @@ Settings live in `resources/settings/default.vrsettings` (section `driver_cyberf
 |---|---|---|
 | `active` | `true` | Live on/off: off hands the hand roles back to the headset's own hand tracking |
 | `loadPriority` | `2000` | Loads the driver before Virtual Desktop's (1000) and Steam Link's (110), so the hooks see their hands being created |
-| `hand_selection_priority` | `1000` | Hand-role priority (Steam Link hands: −1) |
+| `hand_selection_priority` | `10000000` | Hand-role priority (Steam Link hands: −1, Frame Hands: 1000000) |
 | `skeletal_tracking_level` | `full` | Reported to apps: `full` (camera-tracked hands) or `partial` (VRChat keeps its hand-gesture controls off). Resonite ignores it |
 | `optical_tap` / `optical_tap_hook` | `true` / `true` | Use the headset's hand tracking; capture its skeleton with the hook |
 | `tap_serial_left` / `_right` | `Hand_Left` / `Hand_Right` | Serial substrings of the headset hand devices (Steam Link: `VRLINKQ_Hand_Left`); `a\|b` lists |
-| `tap_controller_types` | `svl_hand_interaction_augmented\|vd_hand_controller` | Controller types of headset hand devices (Steam Link, Virtual Desktop). Only the skeletons of these devices and of `tap_serial_*` matches are followed: a controller's (Steam Link's Touch controllers estimate fingers from their sensors) would keep CyberFinger from releasing the hand to it |
+| `tap_controller_types` | `svl_hand_interaction_augmented\|vd_hand_controller\|framehands_hand` | Controller types of headset hand devices (Steam Link, Virtual Desktop, Frame Hands for the Steam Frame). Only the skeletons of these devices and of `tap_serial_*` matches are followed: a controller's (Steam Link's Touch controllers estimate fingers from their sensors) would keep CyberFinger from releasing the hand to it |
 | `forward_tap_system_button` | `false` | Also forward the headset hand's system button (Quest left-palm pinch) to the dashboard; the left pink button opens it anyway (through the dashboard's binding) |
 | `black_hold_ms` | `800` | Held this long, the black button is `/input/a_hold` instead of A (Resonite: FluxAction1 left, FluxAction2 right, with the MoreFluxActions mod); A then reports on release. 0 = no long press |
 | `grab_tap_to_hold` | `true` | `/input/grab`'s tap to hold (live); off, the grab follows the grip button |
@@ -558,6 +562,8 @@ Little-endian, packed, localhost. The layouts are defined in [`src/Protocol.h`](
 | `CFOP` (2200 B) | driver → bridge | 27016 | HMD pose, driver mode per hand, Steam Link hand pose + skeleton + system button |
 | `CFHP` (36 B) | driver → bridge | 27016 | Haptic request: hand, duration, frequency, amplitude |
 | `CFIM` (96 B) | bridge → driver | 27015 | Raw CyberFinger IMU slots (quaternions, accel) per BLE report: the driver's IMU fusion and its captures (`CFOP` header flag `0x1` marks a capture) |
+| `CFSL` (1692 B) | driver → bridge | 27016 | The hand skeletons other drivers publish, once a second (up to 16: serial, controller type, hand, tracking level, updating / followed / known hand tracking), and which hands have an override in force |
+| `CFSO` (120 B) | bridge → driver | 27015 | Hand tracking override: the serial each hand follows (empty = automatic), resent every second; dropped after 3 s without one |
 | `CFGP` (12 B) | bridge → driver | 27015 | Legacy CyberFinger packet, still accepted (stick uncentred, +y down) |
 
 Firmware button bits: `0x01` trigger, `0x02` grip, `0x04` C, `0x08` D, `0x10` E, `0x20` MENU, `0x40` stick click,
@@ -578,7 +584,7 @@ The driver logs to `<Steam>/logs/vrserver.txt` with the prefix `cyberfinger:`, i
 hand every 10 s.
 
 - **Steam Link's hands show instead of CyberFinger, or buttons do nothing in apps** — check for
-  `activated as device … hand priority 1000` in the log. `tools\install_driver.cmd -Status` also lists old
+  `activated as device … hand priority 10000000` in the log. `tools\install_driver.cmd -Status` also lists old
   `TrackingOverrides` entries left in place.
 - **Hand follows the headset tracking but the fingers don't move** — the skeleton hook isn't capturing:
   look for `OpticalTap:` lines in the log; the probe shows `no skeleton`.

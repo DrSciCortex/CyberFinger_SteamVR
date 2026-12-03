@@ -662,13 +662,19 @@ vr::TrackedDeviceIndex_t OpticalTap::DeviceForContainer(vr::PropertyContainerHan
     return vr::k_unTrackedDeviceIndexInvalid;
 }
 
-// A headset hand device for this hand, by serial pattern or by hand-tracking controller type + role hint.
+// A headset hand device for this hand, by serial pattern or by hand-tracking controller type + role hint; with an
+// override, that device only.
 vr::TrackedDeviceIndex_t OpticalTap::DeviceForPattern(int hand, uint32_t count) const {
     const int32_t role = hand ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand;
+    const std::string& forced = m_override[hand];
     for (uint32_t i = 1; i < count; ++i) {
         const vr::PropertyContainerHandle_t c = vr::VRProperties()->TrackedDeviceToPropertyContainer(i);
         const std::string serial = SerialOf(c);
         if (serial.empty() || IsOwn(serial)) continue;
+        if (!forced.empty()) {
+            if (serial == forced) return i;
+            continue;
+        }
         if (MatchesPattern(serial, hand)) return i;
         vr::ETrackedPropertyError err = vr::TrackedProp_Success;
         if (IsHandType(StringOf(c, vr::Prop_ControllerType_String)) &&
@@ -701,7 +707,12 @@ void OpticalTap::Update(const vr::TrackedDevicePose_t* poses, uint32_t count) {
             // controllers estimate from their sensors) streams on while the controller is in use: following it, the
             // handoff never sees the hand lost, so CyberFinger keeps the hand and hides the controller from apps.
             // Adopted skeletons (Virtual Desktop's, created before the hooks) carry no device to tell by.
-            if (!e.orphan && !MatchesPattern(e.serial, hand) && !e.handType) continue;
+            // The bridge's override names the one device to follow instead, whatever it is.
+            if (!m_override[hand].empty()) {
+                if (e.orphan || e.serial != m_override[hand]) continue;
+            } else if (!e.orphan && !MatchesPattern(e.serial, hand) && !e.handType) {
+                continue;
+            }
             double score = 0;
             if (!e.orphan && (MatchesPattern(e.serial, hand) || e.handType)) score += 8;
             if (e.level == vr::VRSkeletalTracking_Full) score += 4;
@@ -810,6 +821,43 @@ void OpticalTap::Update(const vr::TrackedDevicePose_t* poses, uint32_t count) {
         std::lock_guard<std::mutex> g(m_snapLock);
         m_snap[hand] = std::move(s);
     }
+}
+
+void OpticalTap::SetOverride(int hand, const std::string& serial) {
+    hand &= 1;
+    if (serial == m_override[hand]) return;
+    m_override[hand] = serial;
+    // Look for the device afresh: the one cached for the pose may be the previous choice.
+    m_patternDevice[hand] = vr::k_unTrackedDeviceIndexInvalid;
+    m_nextPatternSearch[hand] = 0;
+    if (serial.empty())
+        DriverLog("OpticalTap: %s hand tracking override off: automatic source selection\n", hand ? "right" : "left");
+    else
+        DriverLog("OpticalTap: %s hand tracking override: following '%s' only (from the bridge)\n",
+                  hand ? "right" : "left", serial.c_str());
+}
+
+std::vector<OpticalTap::SourceInfo> OpticalTap::Sources() {
+    const double now = NowSeconds();
+    std::vector<SourceInfo> out;
+    const int n = m_numSkeletons.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+        SkeletonEntry& e = m_skeletons[i];
+        SourceInfo s;
+        {
+            std::lock_guard<std::mutex> g(e.lock);
+            if (e.own || e.orphan || !e.serialResolved || e.serial.empty()) continue;
+            s.serial = e.serial;
+            s.controllerType = e.controllerType;
+            s.hand = e.hand;
+            s.level = e.level;
+            s.age = now - e.lastUpdate;
+            s.knownHand = e.handType || MatchesPattern(e.serial, e.hand);
+        }
+        s.followed = m_selected[s.hand].load(std::memory_order_relaxed) == i;
+        out.push_back(std::move(s));
+    }
+    return out;
 }
 
 TapHandSnapshot OpticalTap::Get(int hand) const {

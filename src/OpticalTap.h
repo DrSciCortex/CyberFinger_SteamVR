@@ -9,7 +9,8 @@
 //
 // Streamers expose Quest hand tracking as controller devices: Steam Link as
 // "VRLINKQ_Hand_Left" (type svl_hand_interaction_augmented), Virtual Desktop as
-// "HANDL" (type vd_hand_controller). CyberFinger takes the hand roles
+// "HANDL" (type vd_hand_controller); Steam Frame hand tracking (Frame Hands driver) as
+// "FrameHands-Left" (type framehands_hand). CyberFinger takes the hand roles
 // from them, so apps never see those devices — but their data is what we build on:
 //
 //   pose      captured by hooking IVRServerDriverHost::TrackedDevicePoseUpdated,
@@ -99,6 +100,23 @@ public:
     bool PoseHookActive() const { return m_poseHookActive; }
 
     void SetListener(TapListener* listener) { m_listener.store(listener, std::memory_order_release); }
+
+    // The hand tracking override (the bridge's): the hand follows this device's skeleton, whatever its type, and
+    // nothing else; empty = automatic (the known hand-tracking devices). Frame loop.
+    void SetOverride(int hand, const std::string& serial);
+    const std::string& Override(int hand) const { return m_override[hand & 1]; }
+
+    // The hand skeletons other drivers publish (not ours, nor those adopted without a device), for the bridge's
+    // override choice. Frame loop.
+    struct SourceInfo {
+        std::string serial, controllerType;
+        int    hand = 0;
+        int    level = 0;             // vr::EVRSkeletalTrackingLevel
+        double age = 1e9;             // s since its last skeleton update
+        bool   followed = false;      // selected for its hand right now
+        bool   knownHand = false;     // followed without an override (tap_controller_types, tap_serial_*)
+    };
+    std::vector<SourceInfo> Sources();
 
     // Once per frame, with that frame's raw poses.
     void Update(const vr::TrackedDevicePose_t* poses, uint32_t count);
@@ -209,6 +227,8 @@ private:
     bool m_hooksActive = false;
     bool m_poseHookActive = false;
     std::atomic<TapListener*> m_listener{ nullptr };
+
+    std::string m_override[2];        // SetOverride; frame loop only
 
     SkeletonEntry m_skeletons[kMaxSkeletons];
     std::atomic<int> m_numSkeletons{ 0 };

@@ -107,6 +107,26 @@ class DriverLinkTest(unittest.TestCase):
             tx.close()
             link.stop()
 
+    def test_receives_source_list(self):
+        port = free_port()
+        link = DriverLink(port=port)
+        self.assertTrue(link.start())
+        tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self.assertIsNone(link.sources())
+            tx.sendto(cfp.golden_vectors()[5], ("127.0.0.1", port))
+            deadline = time.time() + 2.0
+            while link.sources() is None and time.time() < deadline:
+                time.sleep(0.01)
+            s = link.sources()
+            self.assertIsNotNone(s)
+            self.assertEqual([x["serial"] for x in s["sources"]], ["FrameHands-Left", "LHR-1234ABCD"])
+            self.assertEqual(s["override_active"], [False, True])
+            self.assertIsNone(link.sources(max_age=-1))      # stale
+        finally:
+            tx.close()
+            link.stop()
+
     def test_busy_port_is_reported_not_raised(self):
         port = free_port()
         blocker = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)

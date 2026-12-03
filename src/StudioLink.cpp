@@ -233,6 +233,16 @@ void StudioLink::OnDatagram(const uint8_t* data, int size) {
             DriverLog("StudioLink: first CyberFinger IMU packet (CFIM) for %s hand, slots 0x%x\n",
                       p.h.hand ? "right" : "left", unsigned(p.present));
         }
+    } else if (magic == kMagicOverride && size >= int(sizeof(OverridePacket))) {
+        OverridePacket p;
+        std::memcpy(&p, data, sizeof(p));
+        if (p.h.version != kVersion) return;
+        SourceOverride o;
+        o.arrival = now;
+        for (int hand = 0; hand < 2; ++hand)
+            o.serial[hand].assign(p.serial[hand], strnlen(p.serial[hand], sizeof(p.serial[hand])));
+        std::lock_guard<std::mutex> lk(m_lock);
+        m_override = std::move(o);
     }
 }
 
@@ -257,7 +267,14 @@ void StudioLink::SendRaw(const void* data, int size) {
            reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
 }
 
+SourceOverride StudioLink::Override() const {
+    std::lock_guard<std::mutex> lk(m_lock);
+    return m_override;
+}
+
 void StudioLink::SendContext(const ContextPacket& pkt) { SendRaw(&pkt, int(sizeof(pkt))); }
+
+void StudioLink::SendSources(const SourceListPacket& pkt) { SendRaw(&pkt, int(sizeof(pkt))); }
 
 void StudioLink::SendHaptic(int hand, float durationSeconds, float frequency, float amplitude) {
     HapticPacket p{};

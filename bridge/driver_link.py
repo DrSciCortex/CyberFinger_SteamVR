@@ -7,6 +7,7 @@
 The driver sends to UDP 127.0.0.1:27016:
   CFHP  haptic requests — an application asked a CyberFinger hand to vibrate (duration, frequency, amplitude)
   CFOP  its context stream — HMD pose, per-hand output mode, the headset's hand tracking (~120 Hz)
+  CFSL  the hand skeletons other drivers publish (~1 Hz): what the hand tracking override can follow
 
 DriverLink listens there in a background thread. Haptic requests go to a HapticTracker (which the GUI draws)
 and to an optional on_haptic callback — the place to forward them to the CyberFinger over GATT once the firmware
@@ -70,6 +71,8 @@ class DriverLink:
         self._context_raw = None
         self._context_time = 0.0
         self._context_cache = (None, None)
+        self._sources = None
+        self._sources_time = 0.0
 
     @property
     def running(self):
@@ -113,6 +116,12 @@ class DriverLink:
             self._context_cache = (raw, cached)
         return cached
 
+    def sources(self, max_age=3.0):
+        """The latest CFSL as a dict (see cf_protocol.unpack_source_list), or None if stale."""
+        if self._sources is None or time.perf_counter() - self._sources_time > max_age:
+            return None
+        return self._sources
+
     def _run(self):
         while self._running:
             try:
@@ -138,3 +147,8 @@ class DriverLink:
                 # Parsed on demand (context()): unpacking 62 bones at 120 Hz nobody reads is waste.
                 self._context_raw = data
                 self._context_time = time.perf_counter()
+            elif magic == cf_protocol.MAGIC_SOURCES:
+                s = cf_protocol.unpack_source_list(data)
+                if s is not None:
+                    self._sources = s
+                    self._sources_time = time.perf_counter()

@@ -55,6 +55,7 @@ bridge and registers the SteamVR driver; its uninstaller unregisters it.
 
 ```
 cyberfinger_gui.py          Main GUI application
+source_override.py          Hand tracking override: pick any driver's hand skeleton per hand (Skeleton tab)
 cyberfinger_bridge.spec     PyInstaller build spec
 build.bat                   Build script
 requirements.txt            Python dependencies

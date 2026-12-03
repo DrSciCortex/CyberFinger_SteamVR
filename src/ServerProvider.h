@@ -51,6 +51,8 @@ private:
     void UpdateHiddenControllers(const bool hide[2], bool hideHandSources);
     void RestoreHiddenControllers();
     void SendContext(const vr::TrackedDevicePose_t* poses, const TapHandSnapshot tap[2], double now);
+    void PollOverride(double now);
+    void SendSources();
     void LogStatus(const TapHandSnapshot tap[2], double now);
     void OnHaptic(const vr::VREvent_HapticVibration_t& hv);
     void LoadImuCalibration();
@@ -81,6 +83,11 @@ private:
     bool m_tapEnabled = true;
     uint32_t m_contextSeq = 0;
     double m_nextContext = 0;
+    uint32_t m_sourcesSeq = 0;
+    double m_nextSources = 0;
+    // The bridge's hand tracking override (CFSO) in force, per hand: the serial of the device followed; empty =
+    // automatic. Lapses when the bridge stops sending it (PollOverride).
+    std::string m_override[2];
     double m_nextStatus = 0;
     double m_lastStatus = 0;
     bool m_loggedHaptic[2] = {};

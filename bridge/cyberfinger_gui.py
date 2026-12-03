@@ -33,6 +33,7 @@ import pink_button    # the right pink button: Windows microphone mute or a Flux
 import tap_gesture    # a triple tap on the joint IMU: resync the driver's IMU fusion
 import bridge_version  # "v2.2.1 (<commit>)" for the header
 from driver_link import DriverLink          # driver → bridge: haptic requests, driver status
+from source_override import OverrideRow, OverrideSetting   # the hand tracking override (any skeleton source)
 from haptics_view import describe as describe_haptic, draw_haptic_meter
 from hand_views import (COLOR_BG, COLOR_BG2, COLOR_BG3, COLOR_FG, COLOR_FG_DIM, COLOR_ACCENT, COLOR_ACCENT2,
                         COLOR_GREEN, COLOR_RED, COLOR_ORANGE,                 # the palette
@@ -672,6 +673,15 @@ class VRMode:
         # The right pink button goes on to SteamVR (/input/pink, for the apps' bindings) only when the bridge leaves
         # it to them; otherwise the bridge acts on it (mic mute, a FluxAction) and SteamVR never sees it.
         self.right_pink_to_steamvr = False
+
+    def send_override(self, serial_left, serial_right):
+        """The hand tracking override (CFSO): the skeleton source per hand, "" = automatic. Sent every second while
+        in VR mode: the driver drops an override it stops hearing (source_override.py)."""
+        self.override_seq = getattr(self, "override_seq", 0) + 1
+        try:
+            self.sock.sendto(cf_protocol.pack_override(self.override_seq, serial_left, serial_right), self.target)
+        except OSError:
+            pass
 
     def resync_imu(self, hands=(0, 1)):
         """Ask the driver to resync the IMU fusion of these hands (with their next CFG2 packets)."""
@@ -2014,6 +2024,9 @@ class CyberFingerApp:
         self.triple_tap = [tap_gesture.TripleTap(threshold_g=float(self._config.get("tap_threshold_g", 1.0)))
                            for _ in range(2)]
         self._haptic_logged = [False, False]
+        # The hand tracking override: the skeleton each hand follows, sent to the driver every second in VR mode.
+        self.override_setting = OverrideSetting(self._config)
+        self._next_override_tick = 0.0
         # Config gate ("skeleton_enabled": false in settings.json) exists so
         # the OpenVR client can be ruled in/out when debugging SteamVR-side
         # trouble without touching code.
@@ -2251,6 +2264,13 @@ class CyberFingerApp:
         autostart.pack(side=tk.LEFT)
         Tooltip(autostart, TIPS["autostart"])
 
+        # Advanced options (the hand tracking override, on the Skeleton tab) show, and apply, only while this is on.
+        self.show_advanced_var = tk.BooleanVar(value=self._config.get("show_advanced", False))
+        advanced = ttk.Checkbutton(opts_frame, text="Show advanced", variable=self.show_advanced_var,
+                                   command=self._on_show_advanced_changed)
+        advanced.pack(side=tk.LEFT, padx=(16, 0))
+        Tooltip(advanced, TIPS["show_advanced"])
+
         if HAS_TRAY:
             ttk.Label(opts_frame, text="(close button minimizes to tray)",
                      style="Status.TLabel").pack(side=tk.RIGHT)
@@ -2332,8 +2352,14 @@ class CyberFingerApp:
 
         skeleton_tab = ttk.Frame(self.tabs)
         self.tabs.add(skeleton_tab, text="Skeleton")
+        # The hand tracking override: follow any driver's hand skeleton, not only the known hand-tracking devices.
+        self.override_row = OverrideRow(skeleton_tab, self.override_setting, self._on_override_changed,
+                                        font=("Consolas", 9), colors=(COLOR_BG, COLOR_BG2, COLOR_BG3, COLOR_FG))
+        for w in self.override_row.widgets:
+            Tooltip(w, TIPS["hand_override"])
         self.skeleton_area = ttk.Frame(skeleton_tab)
         self.skeleton_area.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+        self._place_advanced()
         self.left_skeleton = SkeletonPanel(self.skeleton_area, "LEFT", side=tk.LEFT)
         self.right_skeleton = SkeletonPanel(self.skeleton_area, "RIGHT", side=tk.RIGHT)
 
@@ -2560,6 +2586,46 @@ class CyberFingerApp:
         self.gamepad_mode = None         # recreated lazily on next start
         self.vrchat_gamepad_mode = None  # recreated lazily on next start
 
+    def _on_override_changed(self):
+        """UI thread: the hand tracking override was switched or a source picked: save it, send it at once."""
+        s = self.override_setting
+        s.save(self._config)
+        self._save_config()
+        if s.enabled:
+            picks = ", ".join(f"{name} {serial or 'automatic'}" for name, serial in zip(("left", "right"), s.serial))
+            self.log(f"Hand tracking override on: {picks} (no automatic switch to controllers for an overridden hand)")
+        else:
+            self.log("Hand tracking override off: the driver picks the hand tracking again")
+        self._next_override_tick = 0.0          # send and redraw on the next poll
+
+    def _place_advanced(self):
+        """Show or hide the advanced options: the hand tracking override row, above the skeletons."""
+        if self.show_advanced_var.get():
+            self.override_row.frame.pack(fill=tk.X, pady=(8, 0), before=self.skeleton_area)
+        else:
+            self.override_row.frame.pack_forget()
+
+    def _on_show_advanced_changed(self):
+        """UI thread: Show advanced was switched. A hidden override doesn't apply (its picks are kept)."""
+        self._config["show_advanced"] = self.show_advanced_var.get()
+        self._save_config()
+        self._place_advanced()
+        if self.override_setting.enabled:
+            self.log("Hand tracking override " + ("applies again (advanced options shown)" if self.show_advanced_var.get()
+                                                   else "paused while advanced options are hidden: automatic"))
+        self._next_override_tick = 0.0          # send at once
+
+    def _override_wanted(self):
+        """The serial per hand to send: the override's, only while the advanced options show it."""
+        return self.override_setting.wanted() if self.show_advanced_var.get() else ["", ""]
+
+    def _override_tick(self):
+        """UI thread, once a second: send the override to the driver (VR mode only; it lapses there without it) and
+        show the driver's source list."""
+        if self.active_mode is self.vr_mode:
+            self.vr_mode.send_override(*self._override_wanted())
+        self.override_row.refresh(self.driver_link.sources() if self.driver_link is not None else None)
+
     def _start_driver_link(self):
         if self.driver_link is None:
             self.driver_link = DriverLink(on_haptic=self._on_haptic, log=self.log)
@@ -2666,6 +2732,11 @@ class CyberFingerApp:
                 self.status_label.configure(text=status, foreground=color)
             except queue.Empty:
                 break
+
+        now = time.perf_counter()
+        if now >= self._next_override_tick:
+            self._next_override_tick = now + 1.0
+            self._override_tick()
 
         # Only what's showing is redrawn: the stream view, or the visible tab.
         tab = "stream" if self._stream_mode else self._current_tab()
@@ -2807,6 +2878,16 @@ TIPS = {
               "is the manual way. A triple tap on the module on the back of the hand does the same.\n\n"
               "VR mode only, and only for CyberFingers with the joint IMU (some revisions): without it the headset "
               "alone turns the hand, and there's nothing to resync.",
+    "show_advanced": "Show the advanced options: the hand tracking override on the Skeleton tab.\n\n"
+                     "They apply only while shown: hiding them turns the override off (your picks are kept).",
+    "hand_override": "Make a hand follow a hand skeleton of your choice. Normally the SteamVR driver follows the hand "
+                     "tracking devices it knows (Steam Link, Virtual Desktop, Frame Hands); with this on, each hand "
+                     "follows the device picked here instead, whatever SteamVR driver publishes it. The lists show "
+                     "every hand skeleton other drivers publish, full tracking first; 'automatic' leaves that hand "
+                     "to the driver.\n\nWhile a hand is overridden, the driver doesn't hand it over to controllers "
+                     "when you pick them up: turn the override off to get that back. It applies only while the "
+                     "bridge runs in VR mode; when the bridge stops, the driver goes back to automatic after a few "
+                     "seconds.",
     "stream": "For streaming or recording: show the CyberFingers at work. The options and tabs make way for one view "
               "of both CyberFingers that fills this window: the hand skeletons SteamVR tracks, stick, trigger and "
               "buttons, the motion sensors, and vibration. Capture the window in OBS, beside the game.\n\n"
