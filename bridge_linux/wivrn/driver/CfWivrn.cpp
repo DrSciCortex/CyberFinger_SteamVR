@@ -241,7 +241,8 @@ void WivrnHand::OnHandTracking(const wivrn::from_headset::hand_tracking& trackin
 
 // ── WivrnDriver ────────────────────────────────────────────────────────────
 
-WivrnDriver::WivrnDriver() : m_driver(std::make_unique<Driver>(DefaultConfigPath(), DefaultStatePath())) {
+WivrnDriver::WivrnDriver(bool menuOverlay) : m_driver(std::make_unique<Driver>(DefaultConfigPath(), DefaultStatePath())) {
+    if (menuOverlay) m_driver->GetHand(0).EnableMenuOverlay();
     for (int hand = 0; hand < 2; ++hand) {
         m_hands[hand].m_driver = m_driver.get();
         m_hands[hand].m_hand = &m_driver->GetHand(hand);
@@ -250,6 +251,10 @@ WivrnDriver::WivrnDriver() : m_driver(std::make_unique<Driver>(DefaultConfigPath
 }
 
 WivrnDriver::~WivrnDriver() = default;
+
+bool WivrnDriver::TakeMenuOverlayPress() {
+    return m_driver->GetHand(0).TakeMenuOverlayPress();
+}
 
 xrt_device_name WivrnDriver::Profile(int hand, xrt_device_name fromHeadset) {
     const bool handsFree = fromHeadset == XRT_DEVICE_EXT_HAND_INTERACTION || fromHeadset == XRT_DEVICE_INVALID;

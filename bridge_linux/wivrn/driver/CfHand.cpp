@@ -10,6 +10,7 @@
 #include "CfHand.h"
 #include <algorithm>
 #include <cmath>
+#include <utility>
 #include "SkeletonSynth.h"
 #include "Utils.h"
 
@@ -232,7 +233,17 @@ void Hand::Tick(const CyberFingerState& cyberFinger, double trust, double now, s
     }
     in.a = a;
     in.b = (b & m_cfg.maskB) != 0;
-    in.menu = (b & (Right() ? m_cfg.maskSystem : m_cfg.maskMenu)) != 0;
+    uint16_t menuMask = Right() ? m_cfg.maskSystem : m_cfg.maskMenu;
+    if (m_menuOverlay && !Right() && (menuMask & kMaskPink)) {
+        const bool pressed = (b & kMaskPink) != 0;
+        if (!fresh) m_overlayPressed = false;
+        else if (pressed && !m_pinkDown) m_overlayPressed = true;
+        m_pinkDown = pressed;
+        menuMask &= ~kMaskPink;
+    } else {
+        m_overlayPressed = m_pinkDown = false;
+    }
+    in.menu = (b & menuMask) != 0;
     m_inputs = in;
 
     // FluxActions: the long press, the buttons no controller input took, the gestures. Left hand n, right n + 1.
@@ -260,6 +271,16 @@ void Hand::Tick(const CyberFingerState& cyberFinger, double trust, double now, s
         if (want[i]) flux.push_back({ want[i], true });
         m_fluxOn[i] = want[i];
     }
+}
+
+void Hand::EnableMenuOverlay() {
+    std::lock_guard<std::mutex> g(m_lock);
+    m_menuOverlay = true;
+}
+
+bool Hand::TakeMenuOverlayPress() {
+    std::lock_guard<std::mutex> g(m_lock);
+    return std::exchange(m_overlayPressed, false);
 }
 
 ControllerInputs Hand::Inputs() const {

@@ -179,6 +179,21 @@ static void TestInputs() {
         CHECK(in.trigger == 1 && in.triggerClick && in.stickClick && in.b && in.menu && !in.a);
         CHECK(r.flux.empty());                         // the left pink button is the menu button, no FluxAction
     }
+    {   // The native WiVRn overlay consumes only left pink and toggles once per press.
+        Config cfg;
+        cfg.maskMenu = kMaskPink | kBtnD;
+        InputRig r(0, cfg);
+        r.hand.EnableMenuOverlay();
+        CHECK(!r.Run(kMaskPink, 0.05).menu && r.hand.TakeMenuOverlayPress());
+        CHECK(!r.Run(kMaskPink, 0.15).menu && !r.hand.TakeMenuOverlayPress());
+        CHECK(r.Run(kBtnD, 0.05).menu && !r.hand.TakeMenuOverlayPress());
+        r.Run(kMaskPink, 0.02);
+        r.Run(0, 0.02);
+        CHECK(r.hand.TakeMenuOverlayPress() && !r.hand.TakeMenuOverlayPress());
+        cfg.maskMenu = kBtnD;
+        r.hand.SetConfig(cfg);
+        CHECK(!r.Run(kMaskPink, 0.05).menu && !r.hand.TakeMenuOverlayPress());
+    }
     {   // the right pink button: FluxAction42, not the system button, unless the settings say so
         InputRig r(1);
         ControllerInputs in = r.Run(kMaskPink, 0.05);

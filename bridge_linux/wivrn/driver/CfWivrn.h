@@ -74,7 +74,8 @@ private:
 
 class WivrnDriver {
 public:
-    WivrnDriver();
+    explicit WivrnDriver(bool menuOverlay = false);
+    bool TakeMenuOverlayPress();
     ~WivrnDriver();
 
     WivrnHand& GetHand(int hand) { return m_hands[hand & 1]; }

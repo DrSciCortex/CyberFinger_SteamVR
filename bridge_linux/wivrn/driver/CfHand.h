@@ -103,6 +103,8 @@ public:
 
     // ── from application threads ──
     ControllerInputs Inputs() const;
+    void EnableMenuOverlay();
+    bool TakeMenuOverlayPress();
     // A pose of this hand the runtime is about to hand out for time `target`, and the headset's grip pose for the
     // same time. Left alone unless the CyberFinger holds the hand.
     void AdjustPose(PoseKind kind, double target, double now, TrackedPose& pose, const TrackedPose& grip);
@@ -140,6 +142,7 @@ private:
 
     // inputs
     ControllerInputs m_inputs;
+    bool m_menuOverlay = false, m_pinkDown = false, m_overlayPressed = false;
     TapHold   m_grab;
     LongPress m_aButton;
     bool      m_grabTapApplied = true;
