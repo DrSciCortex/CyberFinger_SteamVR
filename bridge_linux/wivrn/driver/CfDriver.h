@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -81,8 +82,8 @@ private:
     bool     m_loggedHaptic[2] = {};
 
     // The IMU calibration carried across sessions (src/ServerProvider.cpp has the same for SteamVR).
-    ImuFusion::Calibration m_imuSaved[2];
-    bool   m_imuHaveSaved[2] = {};
+    std::map<std::string, ImuFusion::Calibration> m_imuSaved[2];
+    size_t m_imuSensorChanges[2] = {};
     ImuFusion::Calibration m_imuBase[2];  // this session's saved start, which new solves are averaged into
     bool   m_imuHaveBase[2] = {};
     size_t m_imuSavedSolves[2] = {};

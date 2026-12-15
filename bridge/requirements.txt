@@ -13,6 +13,10 @@ winrt-Windows.Foundation.Collections
 pystray
 pillow
 
+# SlimeVR IMU input (SolarXR)
+websocket-client
+flatbuffers
+
 # Gamepad emulation (optional — VR mode works without it)
 vgamepad
 # for vrchat osc mode

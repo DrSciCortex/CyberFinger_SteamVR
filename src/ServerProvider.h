@@ -73,6 +73,8 @@ private:
     ImuFusion::Calibration m_imuBase[2];          // this session's saved start, which new solves are averaged into
     bool   m_imuHaveBase[2] = {};
     std::string m_imuSource[2];                   // the source the fusion started for
+    uint16_t m_imuSensor[2] = {};                // joint sensor for that source
+    size_t m_imuSensorChanges[2] = {};
     size_t m_imuSavedSolves[2] = {};              // full solves already taken
     int m_resyncSeen[2] = { -1, -1 };             // the bridge's last resync count (CFG2), -1 before its first
     size_t m_imuResyncsLogged[2] = {};            // resyncs already logged

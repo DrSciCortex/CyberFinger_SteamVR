@@ -97,7 +97,7 @@ vr::EVRInitError ServerProvider::Init(vr::IVRDriverContext* pDriverContext) {
 
     // The CyberFinger IMUs, sent by the bridge while a capture runs, go into the capture with everything else.
     // Captures record every packet; the fusion takes the joint IMU, stamped when the report reached the bridge
-    // over BLE (the bridge's clock is the driver's; if it ever isn't, the arrival here).
+    // over BLE or SolarXR (the bridge's clock is the driver's; if it ever isn't, the arrival here).
     for (ImuFusion& f : m_imuFusion) f.Reset();
     LoadImuCalibration();
     m_link.SetImuSink([this, tap = m_tap.get()](const ImuPacket& p, double arrival) {
@@ -105,7 +105,8 @@ vr::EVRInitError ServerProvider::Init(vr::IVRDriverContext* pDriverContext) {
         if (!(p.present & kImuJoint)) return;
         double t = (double(p.h.t_send_us) - double(p.h.age_us)) * 1e-6;
         if (std::fabs(arrival - t) > 0.5) t = arrival;
-        m_imuFusion[p.h.hand & 1].AddImu(t, Quat{ p.quat[2][0], p.quat[2][1], p.quat[2][2], p.quat[2][3] });
+        m_imuFusion[p.h.hand & 1].AddImu(t, Quat{ p.quat[2][0], p.quat[2][1], p.quat[2][2], p.quat[2][3] },
+                                         p.h.flags, p.resync);
     });
     m_link.Start(SettingInt("handtracking_udp_port", 27015), SettingInt("context_udp_port", 27016),
                  SettingBool("bind_loopback_only", true), SettingBool("legacy_5bit_buttons", false));
@@ -257,7 +258,7 @@ void ServerProvider::RunFrame() {
     for (int hand = 0; hand < 2; ++hand) {
         const CyberFingerState g = m_link.CyberFinger(hand);
         if (!g.valid) continue;
-        if (m_resyncSeen[hand] >= 0 && g.resync != m_resyncSeen[hand]) {
+        if (m_resyncSeen[hand] >= 0 && g.resync != m_resyncSeen[hand] && !m_imuFusion[hand].GetStatus().sensor) {
             m_imuFusion[hand].Resync();
             m_imuResyncsLogged[hand] = m_imuFusion[hand].GetStatus().resyncs;
             DriverLog("[%s] IMU fusion resync, asked for by the bridge\n", hand ? "right" : "left");
@@ -660,7 +661,8 @@ void ServerProvider::ColdStartImu(int hand) {
     if (m_imuSource[hand].empty()) return;
     const auto it = m_imuSaved[hand].find(m_imuSource[hand]);
     m_imuFusion[hand].Reset();
-    m_imuFusion[hand].SetPrior(it != m_imuSaved[hand].end() ? it->second : m_imuBase[hand]);
+    if (it != m_imuSaved[hand].end() || !m_imuSensor[hand])
+        m_imuFusion[hand].SetPrior(it != m_imuSaved[hand].end() ? it->second : m_imuBase[hand], m_imuSensor[hand]);
     m_imuSavedSolves[hand] = 0;   // log its next calibration like the first
 }
 
@@ -670,18 +672,25 @@ void ServerProvider::UpdateImuCalibration(const TapHandSnapshot tap[2], double n
     for (int hand = 0; hand < 2; ++hand) {
         const char* name = hand ? "right" : "left";
         // A hand-tracking source appeared (or another replaced it): start from its calibration.
-        const std::string source = Lower(tap[hand].controllerType);
-        if (!source.empty() && source != m_imuSource[hand]) {
-            if (!m_imuSource[hand].empty()) m_imuFusion[hand].Reset();
+        const ImuFusion::Status start = m_imuFusion[hand].GetStatus();
+        const uint16_t sensor = start.sensor;
+        const bool switched = start.sensorChanges != m_imuSensorChanges[hand];
+        std::string source = Lower(tap[hand].controllerType);
+        if (sensor && !source.empty()) source += "_slime_" + std::to_string(sensor);
+        if (!source.empty() && (source != m_imuSource[hand] || switched)) {
+            // A change of sensor has already reset the fusion at the first incoming sample.
+            if (!m_imuSource[hand].empty() && !switched) m_imuFusion[hand].Reset();
+            m_imuSensor[hand] = sensor;
+            m_imuSensorChanges[hand] = start.sensorChanges;
             m_imuSource[hand] = source;
             m_imuSavedSolves[hand] = 0;
             const auto it = m_imuSaved[hand].find(source);
             m_imuHaveBase[hand] = it != m_imuSaved[hand].end();
             m_imuBase[hand] = m_imuHaveBase[hand] ? it->second : ImuFusion::DefaultCalibration(hand);
-            m_imuFusion[hand].SetPrior(m_imuBase[hand]);
-            DriverLog("[%s] IMU fusion starts from %s (lag %.0f ms)\n", name,
-                      m_imuHaveBase[hand] ? "the calibration saved for this source" : "the reference CyberFinger's calibration",
-                      m_imuBase[hand].lag * 1e3);
+            if (m_imuHaveBase[hand] || !sensor)
+                m_imuFusion[hand].SetPrior(m_imuBase[hand], sensor);
+            DriverLog("[%s] IMU fusion for %s starts from %s\n", name, source.c_str(),
+                      m_imuHaveBase[hand] ? "saved calibration" : sensor ? "a fresh fit" : "reference calibration");
         }
         // A new good full solve: remember it. Sessions scatter by ~15° (how the CyberFinger sits, the postures seen),
         // so a solve near the saved calibration is averaged with it rather than replacing it.
@@ -689,10 +698,11 @@ void ServerProvider::UpdateImuCalibration(const TapHandSnapshot tap[2], double n
         if (st.resyncs < m_imuResyncsLogged[hand]) m_imuResyncsLogged[hand] = st.resyncs;       // after a Reset
         if (st.resyncs > m_imuResyncsLogged[hand]) {
             m_imuResyncsLogged[hand] = st.resyncs;
-            DriverLog("[%s] IMU fusion resync: the joint IMU came back after a gap (the CyberFinger switched off?)\n", name);
+            DriverLog("[%s] IMU fusion resync (heading reset)\n", name);
         }
         ImuFusion::Calibration c;
-        if (m_imuSource[hand].empty() || st.solves == m_imuSavedSolves[hand] || st.residualDeg > kSaveMaxResidualDeg ||
+        if (m_imuSource[hand].empty() || st.sensor != m_imuSensor[hand] ||
+            st.solves == m_imuSavedSolves[hand] || st.residualDeg > kSaveMaxResidualDeg ||
             !m_imuFusion[hand].GetCalibration(c))
             continue;
         const bool first = m_imuSavedSolves[hand] == 0;

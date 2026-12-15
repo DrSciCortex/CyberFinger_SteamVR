@@ -103,6 +103,8 @@ dashboard's *Settings*, under **CyberFinger**.
 - **Buttons + IMU tab** — both CyberFingers: buttons, stick, trigger, battery, each IMU's
   orientation (body 1, body 2, joint, as the firmware reports them), and a haptics strip
   that lights when an application vibrates the hand. Click the strip for a test pulse.
+  Enable **Show advanced** to [choose a SlimeVR tracker](../bridge/README.md#slimevr-imu-input)
+  as the hand or wrist IMU on either side.
 - **Skeleton tab** — the hands as the driver sees them (the headset's hand tracking), and
   the driver's mode per hand. Empty until the bridge runs in VR Mode with WiVRn up.
 - **Stream mode** (the button under Resync IMU) — for streaming or recording: the options
@@ -127,7 +129,8 @@ UDP 127.0.0.1:27015, and listens for its haptic requests and status on 27016
 
 Settings are kept in `~/.config/cyberfinger-bridge/settings.json`: `right_pink`
 (`driver` / `mic` / `flux`), `right_pink_flux`, `slimevr_enabled`, `slimevr_body_imu`,
-`slimevr_host`, `slimevr_port`, `tap_threshold_g`, `skeleton_enabled`, `autostart`, `tab`.
+`slimevr_host`, `slimevr_port`, `slimevr_api_port`, `slimevr_imu_sources`, `show_advanced`,
+`tap_threshold_g`, `skeleton_enabled`, `autostart`, `tab`.
 
 ## Resonite mods
 
@@ -185,6 +188,7 @@ change is recorded in the build's folder, and what was there before is kept as
 | pystray | System tray icon |
 | pillow | Tray icon images |
 | python-osc | VRChat OSC (optional) |
+| websocket-client, flatbuffers | SlimeVR IMU input |
 
 tkinter is provided by the system `tk` package (installed above).
 

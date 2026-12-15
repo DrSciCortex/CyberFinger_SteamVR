@@ -14,9 +14,11 @@ pynput
 pygobject
 python-osc
 
-# Nothing more for the features shared with the Windows bridge (../bridge: haptics,
-# pink button, SlimeVR, skeleton): they are standard library only. The right pink
-# button's microphone mute runs wpctl (wireplumber) or pactl (libpulse), if set to it.
+# SlimeVR IMU input (SolarXR)
+websocket-client
+flatbuffers
+
+# The right pink button's microphone mute runs wpctl (wireplumber) or pactl (libpulse), if set to it.
 
 # tkinter is usually pre-installed; if not:
 #   Ubuntu/Debian: sudo apt install python3-tk

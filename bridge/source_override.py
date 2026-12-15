@@ -92,6 +92,20 @@ class OverrideSetting:
         config["hand_override_right"] = self.serial[1]
 
 
+def style_combobox(parent, font, colors):
+    bg, bg2, bg3, fg = colors
+    style = ttk.Style(parent)
+    style.configure("Override.TCombobox", fieldbackground=bg2, background=bg3, foreground=fg,
+                    arrowcolor=fg, bordercolor=bg3, lightcolor=bg2, darkcolor=bg2)
+    style.map("Override.TCombobox", fieldbackground=[("readonly", bg2), ("disabled", bg)],
+              foreground=[("readonly", fg)], selectbackground=[("readonly", bg2)],
+              selectforeground=[("readonly", fg)])
+    parent.option_add("*TCombobox*Listbox.background", bg2)
+    parent.option_add("*TCombobox*Listbox.foreground", fg)
+    parent.option_add("*TCombobox*Listbox.selectBackground", bg3)
+    parent.option_add("*TCombobox*Listbox.font", font)
+
+
 class OverrideRow:
     """The checkbox and the two dropdowns. on_change() runs after the user changed the setting (save it, send it)."""
 
@@ -101,18 +115,8 @@ class OverrideRow:
         self._choices = [[], []]          # (label, serial) per hand, as shown
         self.frame = ttk.Frame(parent)
 
-        if colors:                        # a dark readonly combobox and its drop-down list
-            bg, bg2, bg3, fg = colors
-            style = ttk.Style(parent)
-            style.configure("Override.TCombobox", fieldbackground=bg2, background=bg3, foreground=fg,
-                            arrowcolor=fg, bordercolor=bg3, lightcolor=bg2, darkcolor=bg2)
-            style.map("Override.TCombobox", fieldbackground=[("readonly", bg2), ("disabled", bg)],
-                      foreground=[("readonly", fg)], selectbackground=[("readonly", bg2)],
-                      selectforeground=[("readonly", fg)])
-            parent.option_add("*TCombobox*Listbox.background", bg2)
-            parent.option_add("*TCombobox*Listbox.foreground", fg)
-            parent.option_add("*TCombobox*Listbox.selectBackground", bg3)
-            parent.option_add("*TCombobox*Listbox.font", font)
+        if colors:
+            style_combobox(parent, font, colors)
 
         top = ttk.Frame(self.frame)
         top.pack(fill=tk.X)

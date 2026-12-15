@@ -85,13 +85,14 @@ Driver::Driver(std::string configPath, std::string statePath)
     }
     LoadImuCalibration();
 
-    // The joint IMU, stamped when its report reached the bridge over BLE (the bridge's clock is ours: both
+    // The joint IMU, stamped when its report reached the bridge over BLE or SolarXR (the bridge's clock is ours: both
     // CLOCK_MONOTONIC; if it ever isn't, the arrival here).
     m_link.SetImuSink([this](const ImuPacket& p, double arrival) {
         if (!(p.present & kImuJoint)) return;
         double t = (double(p.h.t_send_us) - double(p.h.age_us)) * 1e-6;
         if (std::fabs(arrival - t) > 0.5) t = arrival;
-        m_imu[p.h.hand & 1].AddImu(t, Quat{ p.quat[2][0], p.quat[2][1], p.quat[2][2], p.quat[2][3] });
+        m_imu[p.h.hand & 1].AddImu(t, Quat{ p.quat[2][0], p.quat[2][1], p.quat[2][2], p.quat[2][3] },
+                                   p.h.flags, p.resync);
     });
     const Config cfg = GetConfig();
     m_link.Start(cfg.listenPort, cfg.contextPort, cfg.loopbackOnly, cfg.legacy5bit);
@@ -166,7 +167,7 @@ void Driver::Tick(double now) {
         // The bridge asks for an IMU fusion resync (its button, a triple tap on the CyberFinger) with a new count
         // in CFG2: a lost packet only delays it. The first count seen from a bridge is its start, not a request.
         if (!state[hand].valid) continue;
-        if (m_resyncSeen[hand] >= 0 && state[hand].resync != m_resyncSeen[hand]) {
+        if (m_resyncSeen[hand] >= 0 && state[hand].resync != m_resyncSeen[hand] && !m_imu[hand].GetStatus().sensor) {
             m_imu[hand].Resync();
             m_imuResyncsLogged[hand] = m_imu[hand].GetStatus().resyncs;
             DriverLog("[%s] IMU fusion resync, asked for by the bridge\n", HandName(hand));
@@ -330,13 +331,18 @@ void Driver::LoadImuCalibration() {
             continue;
         const double norm = std::sqrt(c.mount.w * c.mount.w + c.mount.x * c.mount.x + c.mount.y * c.mount.y +
                                       c.mount.z * c.mount.z);
-        if ((hand != "left" && hand != "right") || Lower(source) != kImuSource || norm < 0.5 || norm > 1.5) continue;
+        source = Lower(source);
+        if ((hand != "left" && hand != "right") || (source != kImuSource && source.find("wivrn_slime_") != 0)
+            || norm < 0.5 || norm > 1.5) continue;
         c.mount = Normalize(c.mount);
         c.lag = std::max(0.0, lagMs * 1e-3);
         const int h = hand == "right";
-        m_imuSaved[h] = m_imuBase[h] = c;
-        m_imuHaveSaved[h] = m_imuHaveBase[h] = true;
-        m_imu[h].SetPrior(c);
+        m_imuSaved[h][source] = c;
+        if (source == kImuSource) {
+            m_imuBase[h] = c;
+            m_imuHaveBase[h] = true;
+            m_imu[h].SetPrior(c);
+        }
         ++n;
     }
     if (n) DriverLog("IMU calibration: %d saved (%s): the fusion starts from them\n", n, path.c_str());
@@ -357,9 +363,8 @@ void Driver::SaveImuCalibration() {
                     "# file to start afresh.\n"
                     "# hand source mount_w mount_x mount_y mount_z lag_ms fit_deg\n");
     for (int hand = 0; hand < 2; ++hand) {
-        const ImuFusion::Calibration& c = m_imuSaved[hand];
-        if (m_imuHaveSaved[hand])
-            std::fprintf(f, "%s %s %.5f %.5f %.5f %.5f %.1f %.1f\n", HandName(hand), kImuSource, c.mount.w, c.mount.x,
+        for (const auto& [source, c] : m_imuSaved[hand])
+            std::fprintf(f, "%s %s %.5f %.5f %.5f %.5f %.1f %.1f\n", HandName(hand), source.c_str(), c.mount.w, c.mount.x,
                          c.mount.y, c.mount.z, c.lag * 1e3, c.residualDeg);
     }
     const bool ok = std::fclose(f) == 0;
@@ -375,9 +380,19 @@ void Driver::UpdateImuCalibration(double now) {
     m_nextImuCalCheck = now + 0.5;
     for (int hand = 0; hand < 2; ++hand) {
         const ImuFusion::Status st = m_imu[hand].GetStatus();
+        const std::string source = st.sensor ? "wivrn_slime_" + std::to_string(st.sensor) : kImuSource;
+        if (m_imuSensorChanges[hand] != st.sensorChanges) {
+            m_imuSensorChanges[hand] = st.sensorChanges;
+            m_imuSavedSolves[hand] = 0;
+            const auto it = m_imuSaved[hand].find(source);
+            m_imuHaveBase[hand] = it != m_imuSaved[hand].end();
+            if (m_imuHaveBase[hand]) {
+                m_imuBase[hand] = it->second;
+                m_imu[hand].SetPrior(it->second, st.sensor);
+            }
+        }
         if (st.resyncs > m_imuResyncsLogged[hand])
-            DriverLog("[%s] IMU fusion resync: the joint IMU came back after a gap (the CyberFinger switched off?)\n",
-                      HandName(hand));
+            DriverLog("[%s] IMU fusion resync (heading reset)\n", HandName(hand));
         m_imuResyncsLogged[hand] = st.resyncs;
         // A new good full solve: remember it. Sessions scatter by ~15° (how the CyberFinger sits, the postures
         // seen), so a solve near the saved calibration is averaged with it rather than replacing it.
@@ -393,8 +408,7 @@ void Driver::UpdateImuCalibration(double now) {
             c.mount = Normalize(Slerp(m_imuBase[hand].mount, c.mount, 0.5));
             if (m_imuBase[hand].lag > 0) c.lag = c.lag > 0 ? 0.5 * (c.lag + m_imuBase[hand].lag) : m_imuBase[hand].lag;
         }
-        m_imuSaved[hand] = c;
-        m_imuHaveSaved[hand] = true;
+        m_imuSaved[hand][source] = c;
         m_imuCalDirty = true;
         if (first)
             DriverLog("[%s] IMU calibrated (mount fit %.1f deg, lag %.0f ms): %s\n", HandName(hand), st.residualDeg,

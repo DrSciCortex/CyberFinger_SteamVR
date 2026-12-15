@@ -525,7 +525,7 @@ static void TestTapHold() {
 
 // IMU fusion on a synthetic hand: known heading, mounting and optical lag; the IMU at 100 Hz, the optical stream
 // at 90 Hz trailing it. The fusion must recover the heading, then follow the true hand, also through an occlusion.
-static void TestImuFusion() {
+static void TestImuFusion(uint16_t sensor = 0) {
     const double alpha = 40.0 * kPi / 180.0, lag = 0.03;
     const Quat yaw{ std::cos(alpha / 2), 0, std::sin(alpha / 2), 0 };
     const Quat toVr{ std::sqrt(0.5), -std::sqrt(0.5), 0, 0 };            // IMU z-up → SteamVR y-up
@@ -547,7 +547,7 @@ static void TestImuFusion() {
     bool earlyOutput = false;
     for (double t = 0; t < 33.0; t += 0.001) {
         while (tImu <= t) {
-            f.AddImu(tImu, Normalize(Conj(yaw * toVr) * hand(tImu) * Conj(mount)));
+            f.AddImu(tImu, Normalize(Conj(yaw * toVr) * hand(tImu) * Conj(mount)), sensor, 7);
             tImu += 0.01;
         }
         if (tOpt <= t) {
@@ -567,6 +567,21 @@ static void TestImuFusion() {
     CHECK_NEAR(st.lag, lag, 0.012);
     CHECK(worstSeen < 2.0);                                             // follows the true hand, not the late optics
     CHECK(worstHidden < 2.0);                                           // and carries it through the occlusion
+    CHECK(st.sensor == sensor && st.resyncs == 0);
+    if (sensor) {
+        f.AddImu(33.02, {}, sensor, 8);  // standalone IMU resync without BLE
+        f.AddImu(33.03, {}, sensor, 8);
+        CHECK(f.GetStatus().resyncs == 1 && f.GetStatus().sensor == sensor);
+        f.AddImu(33.04, {}, 0);          // onboard fallback
+        CHECK(f.GetStatus().sensor == 0 && f.GetStatus().resyncs == 0);
+    }
+    f.AddImu(33.05, {}, 42);
+    CHECK(!f.GetStatus().calibrated && f.GetStatus().pairs == 0 && f.GetStatus().solves == 0);
+    CHECK(!f.Orientation(33.05, q, w));
+    f.SetPrior({mount, 0.07, 0}, 0);     // late onboard calibration cannot leak into tracker 42
+    CHECK_NEAR(f.GetStatus().lag, 0.03, 0.001);
+    f.SetPrior({mount, 0.07, 0}, 42);
+    CHECK_NEAR(f.GetStatus().lag, 0.07, 0.001);
     std::printf("  IMU fusion: heading %.1f deg, lag %.1f ms, mount fit %.2f deg; error seen %.2f, hidden %.2f deg\n",
                 st.alphaDeg, st.lag * 1e3, st.residualDeg, worstSeen, worstHidden);
 }
@@ -811,6 +826,7 @@ int main(int argc, char** argv) {
     TestLongPress();
     TestSplitList();
     TestImuFusion();
+    TestImuFusion(1234);  // a SlimeVR joint uses the same solve and pose output
     TestImuFusionPrior();
     TestImuFusionResync();
     TestImuFusionOffHand();

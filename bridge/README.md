@@ -13,6 +13,18 @@ pip install -r requirements.txt
 python cyberfinger_gui.py
 ```
 
+## SlimeVR IMU input
+
+1. Connect your trackers to SlimeVR. Body assignments are optional. Every dropdown lists all physical IMU trackers, including unassigned ones. After **Onboard**, trackers assigned to the matching side and body part appear first (**Hand** for the hand, **Lower Arm** for the wrist).
+2. In the bridge, enable **Show advanced** and open **Buttons + IMU**. Each card has **Hand IMU source** and **Wrist IMU source**. Pick a tracker by name or leave **Onboard** selected. The four choices are independent.
+3. Start VR mode. For a new hand tracker, turn your hand slowly through several orientations in view of the headset so the driver can learn its mounting.
+
+The bridge remembers the device and sensor number, including extensions. Changing a tracker's body assignment in SlimeVR leaves your selection intact. Hiding advanced options restores onboard input and keeps your selections. A missing or offline tracker also falls back to the onboard sensor if present. **Forward IMU to SlimeVR** is a separate output option and can stay off.
+
+Hand rotation uses the same fusion path as the onboard joint IMU. Wrist rotation replaces both onboard body slots with a single wrist reading for display and capture. SlimeVR supplies raw rotation and world-space linear acceleration. The bridge restores gravity and converts acceleration to sensor-frame counts at 2048 counts/g. These are reconstructed values. The bridge sends IMUs at the server's rate and leaves BLE buttons, sticks and haptics alone.
+
+The bridge reads SolarXR on `slimevr_host` (default `127.0.0.1`) and `slimevr_api_port` (default `21110`). The Console shows connection errors. Install `websocket-client` and `flatbuffers` from the requirements file when running from source.
+
 ## WiVRn on Windows
 
 Start a WiVRn server built with `WIVRN_CYBERFINGER_DIR` pointing to this checkout.

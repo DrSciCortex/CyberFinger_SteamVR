@@ -30,6 +30,7 @@ import cyberfinger_report  # the CyberFinger's BLE input report, every firmware 
 import cyberfinger_control  # bridge → CyberFinger commands (haptics)
 import flux_actions   # FluxAction1..42 of the MoreFluxActions mod
 import pink_button    # the right pink button: Windows microphone mute or a FluxAction
+import slime_input
 import tap_gesture    # a triple tap on the joint IMU: resync the driver's IMU fusion
 import bridge_version  # "v2.2.1 (<commit>)" for the header
 from driver_skeleton import DriverSkeletonSource
@@ -703,11 +704,10 @@ class VRMode:
         try:
             self.sock.sendto(pkt, self.target)
             if state.imu_present:
-                age_us = (time.perf_counter() - state.rx_perf) * 1e6 if state.rx_perf else 0
-                self.sock.sendto(cf_protocol.pack_imu(
-                    hand, state.report_seq, state.imu_present, (state.quat, state.quat_body2, state.quat_joint),
-                    (state.accel, state.accel_body2, state.accel_joint) if state.has_accel else None,
-                    age_us=age_us), self.target)
+                slime_input.send_imu(self, hand, state.report_seq, state.imu_present,
+                                     (state.quat, state.quat_body2, state.quat_joint),
+                                     (state.accel, state.accel_body2, state.accel_joint) if state.has_accel else None,
+                                     state.rx_perf)
         except Exception:
             pass
 
@@ -2014,6 +2014,7 @@ class CyberFingerApp:
         self.vrchat_gamepad_mode = None  # created lazily on first use
         self.active_mode = None
         self.slimevr = None              # created lazily while forwarding is on
+        self.imu_input = slime_input.SlimeInput(self)
         self.driver_link = None          # listens for the driver's haptic requests while in VR mode
         # VR mode: the right CyberFinger's pink button mutes and unmutes the Windows microphone, or fires a FluxAction
         # (_pink_flux: its number, 0 for the microphone; set on the Tk thread from the options, read on the BLE one)
@@ -2148,6 +2149,7 @@ class CyberFingerApp:
         self._config["slimevr_body_imu"] = self.slimevr_body_var.get()
         self._save_config()
 
+        self.imu_input.stop()
         self.ble.stop()
         if self.active_mode:
             self.active_mode.stop()
@@ -2264,7 +2266,7 @@ class CyberFingerApp:
         autostart.pack(side=tk.LEFT)
         Tooltip(autostart, TIPS["autostart"])
 
-        # Advanced options (the hand tracking override, on the Skeleton tab) show, and apply, only while this is on.
+        # Advanced overrides apply only while shown.
         self.show_advanced_var = tk.BooleanVar(value=self._config.get("show_advanced", False))
         advanced = ttk.Checkbutton(opts_frame, text="Show advanced", variable=self.show_advanced_var,
                                    command=self._on_show_advanced_changed)
@@ -2349,6 +2351,8 @@ class CyberFingerApp:
         hands_frame.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
         self.left_panel = HandPanel(hands_frame, "LEFT", side=tk.LEFT, on_test_haptic=lambda: self._test_haptic(0))
         self.right_panel = HandPanel(hands_frame, "RIGHT", side=tk.RIGHT, on_test_haptic=lambda: self._test_haptic(1))
+
+        self.imu_input.build_controls((self.left_panel, self.right_panel), ttk, ("Consolas", 9), Tooltip)
 
         skeleton_tab = ttk.Frame(self.tabs)
         self.tabs.add(skeleton_tab, text="Skeleton")
@@ -2459,7 +2463,7 @@ class CyberFingerApp:
             modes = sk.modes if self._wivrn else (None, None)
             skeletons = ((sk.hands[0], sk.status, poses[0], poses[1], modes[0]),
                          (sk.hands[1], sk.status, poses[1], poses[0], modes[1]))
-        self.stream_view.draw((self.ble.left, self.ble.right), (self._haptic_state(0), self._haptic_state(1)),
+        self.stream_view.draw(self.imu_input.display_states(), (self._haptic_state(0), self._haptic_state(1)),
                               (self.left_panel.pink_text, self.right_panel.pink_text), skeletons)
 
     def _current_tab(self):
@@ -2625,7 +2629,9 @@ class CyberFingerApp:
         self._next_override_tick = 0.0          # send and redraw on the next poll
 
     def _place_advanced(self):
-        """Show or hide the advanced options: the hand tracking override row, above the skeletons."""
+        """Allow IMU overrides in either VR runtime and the skeleton override in SteamVR."""
+        self.root.minsize(600, 710 if self.show_advanced_var.get() else 620)
+        self.imu_input.show(self.show_advanced_var.get())
         if self.show_advanced_var.get() and not self._wivrn:
             self.override_row.frame.pack(fill=tk.X, pady=(8, 0), before=self.skeleton_area)
         else:
@@ -2680,12 +2686,10 @@ class CyberFingerApp:
         if self.active_mode is not self.vr_mode:
             self.log("Resync IMU: only in VR mode (it uses the VR driver's fusion)")
             return
-        # Only some hardware revisions have the joint IMU (the fusion's sensor); without it the headset alone turns
-        # the hand and there's nothing to resync.
-        hands = [h for h, st in enumerate((self.ble.left, self.ble.right)) if st.imu_present & IMU_JOINT]
+        hands = [h for h, st in enumerate((self.ble.left, self.ble.right))
+                 if st.imu_present & IMU_JOINT or self.imu_input.live(h)[1]]
         if not hands:
-            self.log("Resync IMU: no CyberFinger with a joint IMU is connected (only some revisions have one; without it "
-                     "the headset alone turns the hands)")
+            self.log("Resync IMU: no CyberFinger with a joint IMU or SlimeVR hand tracker connected")
             return
         self.vr_mode.resync_imu(hands)
         names = " and ".join("right" if h else "left" for h in hands)
@@ -2711,6 +2715,7 @@ class CyberFingerApp:
 
     def on_input(self, hand, state):
         """Called from BLE thread on each input report."""
+        state = self.imu_input.state(hand, state)
         if self.active_mode:
             if isinstance(self.active_mode, (GamepadMode, GamepadModeVRChat)):
                 self.active_mode.update_gamepad(self.ble.left, self.ble.right)
@@ -2719,13 +2724,9 @@ class CyberFingerApp:
             if self.active_mode is self.vr_mode:
                 self.pink_button.on_input(hand, state.buttons2)
                 if state.has_accel and state.imu_present & IMU_JOINT:
-                    tap = self.triple_tap[hand]
-                    if tap.feed(state.rx_perf or time.perf_counter(), state.accel_joint):
-                        self._resync_imu(f"{'right' if hand else 'left'} CyberFinger triple tap "
-                                         f"({', '.join(f'{g:.1f}' for g in tap.sequence_g)} g)", hand)
+                    self.imu_input.joint_tap(hand, state.rx_perf or time.perf_counter(), state.accel_joint)
 
-        # Runs alongside the active mode, not instead of it — SlimeVR takes the
-        # orientation none of the other modes forward.
+        # Only forward onboard sensors, never a SlimeVR input.
         if self.slimevr:
             self.slimevr.on_input(hand, state)
 
@@ -2772,8 +2773,10 @@ class CyberFingerApp:
         if tab == "stream":
             self._draw_stream()
         if self.ble and tab == "hands":
-            self.left_panel.update_state(self.ble.left, self._haptic_state(0))
-            self.right_panel.update_state(self.ble.right, self._haptic_state(1))
+            left, right = self.imu_input.display_states()
+            self.left_panel.update_state(left, self._haptic_state(0))
+            self.right_panel.update_state(right, self._haptic_state(1))
+            self.imu_input.refresh()
 
         if tab == "skeleton":
             if self.skeleton:
@@ -2907,9 +2910,9 @@ TIPS = {
               "half a second of the hand in view).\n\nUse it when a hand's rotation is off: after taking a CyberFinger "
               "off or re-seating it, or switching it off and on. The driver usually notices those by itself; this "
               "is the manual way. A triple tap on the module on the back of the hand does the same.\n\n"
-              "VR mode only, and only for CyberFingers with the joint IMU (some revisions): without it the headset "
+              "VR mode only. Requires an onboard joint IMU or a SlimeVR hand tracker. Otherwise the headset "
               "alone turns the hand, and there's nothing to resync.",
-    "show_advanced": "Show the advanced options: the hand tracking override on the Skeleton tab.\n\n"
+    "show_advanced": "Choose IMU sources on Buttons + IMU and override hand tracking on Skeleton.\n\n"
                      "They apply only while shown: hiding them turns the override off (your picks are kept).",
     "hand_override": "Make a hand follow a hand skeleton of your choice. Normally the SteamVR driver follows the hand "
                      "tracking devices it knows (Steam Link, Virtual Desktop, Frame Hands); with this on, each hand "
@@ -2983,8 +2986,11 @@ class HandPanel:
             c.create_text(w // 2, 14, text=f"{self.label}", fill=COLOR_ACCENT,
                          font=("Consolas", 11, "bold"))
         else:
-            c.create_text(w // 2, 14, text=f"{self.label} (disconnected)",
+            status = "BLE disconnected" if state.imu_present else "disconnected"
+            c.create_text(w // 2, 14, text=f"{self.label} ({status})",
                          fill=COLOR_FG_DIM, font=("Consolas", 10))
+            if state.imu_present:
+                self._draw_imu(c, w, h, state)
             self._draw_haptics(c, w, h, haptic)
             return
 

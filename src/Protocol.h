@@ -178,14 +178,15 @@ struct HapticPacket {         // 'CFHP', one per SteamVR vibration event for our
     float  amplitude;         // 0..1
 };
 
-struct ImuPacket {            // 'CFIM': seq = the CyberFinger report's; age_us = since that report arrived over BLE
-    Header  h;                // hand
+struct ImuPacket {            // 'CFIM': seq and age_us refer to the source report (BLE or SolarXR)
+    Header  h;                // flags = joint sensor tag (0 onboard, nonzero external mounting)
     uint8_t present;          // ImuSlot bits
     uint8_t has_accel;        // accel[] filled (newer firmware)
     uint8_t reserved0[2];
     float   quat[3][4];       // body 1, body 2, joint: w, x, y, z, as the CyberFinger fuses them
     int16_t accel[3][3];      // raw sensor-frame acceleration per slot, firmware counts
-    uint8_t reserved1[2];
+    uint8_t resync;           // external joint: resync counter, also works without a BLE/CFG2 stream
+    uint8_t reserved1;
 };
 
 struct SourceEntry {          // one hand skeleton another driver publishes

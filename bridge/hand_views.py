@@ -454,6 +454,7 @@ class StreamHand:
             return
         now = time.perf_counter()
         live = state.connected
+        imu_state = state  # a SlimeVR tracker can still be live without a BLE controller
         if not live:
             state = IdleHand
 
@@ -479,7 +480,7 @@ class StreamHand:
         self._draw_header(c, w, state, live, now)
         self._draw_controls(c, w, ctrl_y, ctrl_h, state, pink_text, now)
         c.create_line(16, imu_y, w - 16, imu_y, fill=COLOR_BG3)
-        self._draw_imus(c, w, imu_y, imu_h, state, live)
+        self._draw_imus(c, w, imu_y, imu_h, imu_state, live)
         if haptic is not None:
             c.create_line(16, h - self.HAPTIC_H, w - 16, h - self.HAPTIC_H, fill=COLOR_BG3)
             draw_haptic_meter(c, 10, h - self.HAPTIC_H + 6, w - 20, 22, haptic, now, label="HAPTIC",

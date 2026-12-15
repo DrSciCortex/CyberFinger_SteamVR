@@ -8,7 +8,7 @@
   CFHS  bridge → driver  fused hand state: /pose/raw + 31 bones               (pack_hand_state)
   CFOP  driver → bridge  HMD pose + headset hand tracking ("optical tap")     (unpack_context)
   CFHP  driver → bridge  haptic vibration request from an application         (unpack_haptic)
-  CFIM  bridge → driver  raw CyberFinger IMU slots, one per BLE report: the driver's IMU fusion
+  CFIM  bridge → driver  IMU slots per BLE or SlimeVR update: the driver's IMU fusion
                          and its captures                                       (pack_imu)
   CFSL  driver → bridge  the hand skeletons other drivers publish, once a second (unpack_source_list)
   CFSO  bridge → driver  hand tracking override: the skeleton source per hand  (pack_override)
@@ -74,7 +74,7 @@ HAND_BODY = struct.Struct("<3f4f3f3f5f5ff5fIBBBB")
 TAP_HEAD = struct.Struct("<BBBBBBxxI3f4f3f3f")
 CONTEXT_BODY = struct.Struct("<BBBB3f4f3f3fII")
 HAPTIC_BODY = struct.Struct("<3f")
-IMU_BODY = struct.Struct("<BB2x12f9h2x")
+IMU_BODY = struct.Struct("<BB2x12f9hBx")
 SOURCE_ENTRY = struct.Struct(f"<{SOURCE_NAME_LEN}s{SOURCE_NAME_LEN}sBBBxI")
 SOURCES_HEAD = struct.Struct("<BBBx")
 OVERRIDE_BODY = struct.Struct(f"<{SOURCE_NAME_LEN}s{SOURCE_NAME_LEN}s")
@@ -196,12 +196,13 @@ def unpack_haptic(data):
             "amplitude": amplitude}
 
 
-def pack_imu(hand, seq, present, quats, accels=None, age_us=0):
-    """CFIM. quats: body 1, body 2, joint as (w, x, y, z); accels: None or three raw (x, y, z) int16 triples."""
+def pack_imu(hand, seq, present, quats, accels=None, age_us=0, sensor=0, resync=0):
+    """CFIM. quats: body 1, body 2, joint as (w, x, y, z); accels: None or three raw (x, y, z) int16 triples.
+    A nonzero joint sensor tag separates its mounting from onboard calibration. Resync also works without CFG2."""
     q = [float(c) for quat in quats for c in quat]
     a = [int(c) for acc in accels for c in acc] if accels is not None else [0] * 9
-    return _header(MAGIC_IMU, hand, seq, age_us=age_us) + IMU_BODY.pack(
-        present & 0xFF, 1 if accels is not None else 0, *q, *a)
+    return _header(MAGIC_IMU, hand, seq, flags=sensor, age_us=age_us) + IMU_BODY.pack(
+        present & 0xFF, 1 if accels is not None else 0, *q, *a, resync & 0xFF)
 
 
 def unpack_imu(data):
@@ -212,7 +213,7 @@ def unpack_imu(data):
     if h["magic"] != MAGIC_IMU or h["version"] != VERSION or h["hand"] > 1:
         return None
     v = IMU_BODY.unpack_from(data, HEADER.size)
-    return {"header": h, "present": v[0], "has_accel": bool(v[1]),
+    return {"header": h, "present": v[0], "has_accel": bool(v[1]), "resync": v[23],
             "quats": [v[2:6], v[6:10], v[10:14]], "accels": [v[14:17], v[17:20], v[20:23]]}
 
 

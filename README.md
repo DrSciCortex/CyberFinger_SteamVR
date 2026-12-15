@@ -371,9 +371,10 @@ hand skeleton otherwise.
 
 ## CyberFinger IMU fusion
 
-With a bridge running and a CyberFinger with the joint IMU connected (some hardware revisions; the body IMU in the
-wrist module, which every CyberFinger has, isn't used here), the driver fuses the CyberFinger's joint IMU (on the back of the hand)
-with the headset's hand orientation (the FUSED mode bypasses it).
+In PASSTHROUGH the driver fuses the back-of-hand IMU with the headset's hand orientation.
+Use the onboard joint IMU where fitted, or [select a SlimeVR tracker](bridge/README.md#slimevr-imu-input)
+in **Show advanced → Buttons + IMU**. The wrist IMU feeds the display and captures. Only the hand
+IMU drives orientation fusion. FUSED mode bypasses this step.
 While the headset sees the hand and it turns slowly, the driver learns the IMU's heading and how it sits on the
 hand, and measures how far the headset's stream trails the IMU. The hand orientation then comes from the IMU,
 kept aligned with the headset's: less jitter, none of the headset stream's lag or overshoot, and it keeps turning
@@ -382,11 +383,12 @@ with the hand while the headset has lost it (the position is held then). The sta
 also scales the IMU's angular velocity.
 
 How the IMU sits on the hand, and the streamer's lag, carry over between sessions: the driver keeps them in
-`%LOCALAPPDATA%\CyberFinger\imu_calibration.txt` (per hand and hand-tracking source, averaged over sessions)
+`%LOCALAPPDATA%\CyberFinger\imu_calibration.txt` (per hand, hand-tracking source and IMU, averaged over sessions)
 and starts from them, so only the IMU's heading, new with every power-up, is left to find. The fusion then runs
 within a second of the headset seeing the hand, even held still; the full calibration, which needs a few seconds
-of turning the hand in view, refines it after. Before anything is saved it starts from the reference CyberFingers'
-calibration. A starting point more than 25° off (another CyberFinger, the sensor turned) is ignored, and the status
+of turning the hand in view, refines it after. A new SlimeVR hand tracker needs that full calibration the first
+time. Onboard sensors start from the reference CyberFingers' calibration. A starting point more than 25° off
+(another CyberFinger, the sensor turned) is ignored, and the status
 line says so (`the starting mount is off by … deg`); delete the file to start afresh.
 
 The headset's hand tracking isn't equally good everywhere, and the IMU is the referee. Measured against it, the
@@ -414,7 +416,7 @@ Taking the CyberFinger off and putting it back needs nothing:
   The tapped CyberFinger answers with two short pulses. The bridge's console logs each tap's size;
   `tap_threshold_g` in its `settings.json` (default 1.0 g) sets how firm a tap must be.
 
-The resync reaches the driver as a count in CFG2's `resync` byte (see [Wire protocol](#wire-protocol-v2)).
+The resync count travels in CFG2 for onboard sensors and in CFIM for SlimeVR hand trackers.
 
 Offline, `out\build\x64-Release\fusion_eval.exe <capture.csv> [prior=default|<other capture.csv>]` replays a
 capture (with the IMUs) through the same code, optionally starting from another session's calibration.
@@ -538,7 +540,7 @@ Settings live in `resources/settings/default.vrsettings` (section `driver_cyberf
 | `pose_prediction` | `0.5` | Scale of the linear velocity SteamVR extrapolates with: 0 = no prediction (live) |
 | `pose_rotation_prediction` | `0.0` | Likewise for the angular velocity; above 0 a pointing laser jitters (live) |
 | `pose_filter_gate_cm` | `5` | A pose this far beyond plausible hand motion is treated as a glitch (live) |
-| `imu_fusion` | `true` | In PASSTHROUGH, the hand orientation from the CyberFinger's joint IMU (calibrated against the headset's, which keeps it aligned), also while the hand is out of view; needs a bridge with the CyberFinger connected (live) |
+| `imu_fusion` | `true` | In PASSTHROUGH, fuse the bridge's selected hand IMU with the headset's orientation, also while the hand is out of view (live) |
 | `yield_to_controllers` | `true` | When a hand's headset hand tracking stops while a controller for that hand is tracked (you picked the Touch controllers up), release the hand to the controller (after ~0.5 s); take it back as soon as hand tracking is live again |
 | `hide_other_hand_controllers` | `true` | While CyberFinger holds the hands, mark other drivers' hand controllers (the Touch controllers Steam Link and Virtual Desktop emulate from hand tracking) *never tracked*, so apps skip them; the headset's hand-tracking devices the whole time CyberFinger is active (CyberFinger still reads them); undone when CyberFinger is switched off |
 | `debug_captures` | `false` | Record the hand data on request (`tools/analyze_tap_capture.py --capture N`); a debugging tool |
@@ -561,7 +563,7 @@ Little-endian, packed, localhost. The layouts are defined in [`src/Protocol.h`](
 | `CFHS` (1140 B) | bridge → driver | 27015 | Fused hand: `/pose/raw` + velocities in SteamVR raw space, curls/splay, 31 bones |
 | `CFOP` (2200 B) | driver → bridge | 27016 | HMD pose, driver mode per hand, Steam Link hand pose + skeleton + system button |
 | `CFHP` (36 B) | driver → bridge | 27016 | Haptic request: hand, duration, frequency, amplitude |
-| `CFIM` (96 B) | bridge → driver | 27015 | Raw CyberFinger IMU slots (quaternions, accel) per BLE report: the driver's IMU fusion and its captures (`CFOP` header flag `0x1` marks a capture) |
+| `CFIM` (96 B) | bridge → driver | 27015 | IMU slots (quaternions, accel) per BLE or SlimeVR update. Header flags identify the hand sensor (zero for onboard). Byte 94 carries the external hand's resync count. |
 | `CFSL` (1692 B) | driver → bridge | 27016 | The hand skeletons other drivers publish, once a second (up to 16: serial, controller type, hand, tracking level, updating / followed / known hand tracking), and which hands have an override in force |
 | `CFSO` (120 B) | bridge → driver | 27015 | Hand tracking override: the serial each hand follows (empty = automatic), resent every second; dropped after 3 s without one |
 | `CFGP` (12 B) | bridge → driver | 27015 | Legacy CyberFinger packet, still accepted (stick uncentred, +y down) |

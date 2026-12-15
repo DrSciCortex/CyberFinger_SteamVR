@@ -39,6 +39,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <deque>
 #include <mutex>
 #include <vector>
@@ -117,6 +118,8 @@ public:
         size_t resyncs = 0;            // Resync calls, asked for or after an IMU gap
         bool   offHand = false;        // the CyberFinger is off the hand (the IMU still while the hand turns): no output
         size_t offHandTimes = 0;       // times it was found off the hand
+        uint16_t sensor = 0;           // joint mounting tag, 0 for the onboard IMU
+        size_t sensorChanges = 0;      // catches a brief fallback between calibration checks
     };
 
     // What carries over to the next session: the mounting (hand-fixed frame of the optical source) and the lag.
@@ -137,10 +140,19 @@ public:
 
     void Reset() {
         std::lock_guard<std::mutex> g(m_lock);
+        ResetLocked(m_st.sensor);
+    }
+
+private:
+    void ResetLocked(uint16_t sensor) {
         m_imu.clear();
         m_opt.clear();
         m_pairs.clear();
+        const size_t changes = m_st.sensorChanges + (sensor != m_st.sensor);
         m_st = Status{};
+        m_st.sensor = sensor;
+        m_st.sensorChanges = changes;
+        m_offEvidence = m_onEvidence = 0;
         m_st.lag = m_p.defaultLag;
         m_haveCorr = m_haveLag = m_havePrior = m_solved = false;
         m_lagSum.clear();
@@ -153,10 +165,12 @@ public:
         m_refusedSince = -1;
     }
 
+public:
     // Start from an earlier session's calibration: until the first full solve, the heading alone is fitted.
     // The lag (if > 0) is the starting point for its measurement.
-    void SetPrior(const Calibration& c) {
+    void SetPrior(const Calibration& c, uint16_t sensor = 0) {
         std::lock_guard<std::mutex> g(m_lock);
+        if (sensor != m_st.sensor) return;  // a different sensor arrived while the prior was looked up
         m_prior = c;
         m_prior.mount = Normalize(c.mount);
         m_havePrior = true;
@@ -185,8 +199,12 @@ public:
     }
 
     // A joint IMU orientation (its own z-up world), stamped with the driver's clock. Any thread.
-    void AddImu(double t, Quat q) {
+    void AddImu(double t, Quat q, uint16_t sensor = 0, uint8_t resync = 0) {
         std::lock_guard<std::mutex> g(m_lock);
+        // A mounting change invalidates the whole fit, including the prior. A resync only changes heading.
+        if (sensor != m_st.sensor) ResetLocked(sensor);
+        else if (sensor && resync != m_externalResync) ResyncLocked();
+        m_externalResync = resync;
         q = Normalize(q);
         if (!m_imu.empty() && t > m_imu.back().t + m_p.resyncAfterGap) ResyncLocked();   // the CyberFinger was off
         if (!m_imu.empty()) {
@@ -595,6 +613,8 @@ private:
         m_pairs.clear();
         const Status was = m_st;                        // the lag, and the running counts, carry on
         m_st = Status{};
+        m_st.sensor = was.sensor;
+        m_st.sensorChanges = was.sensorChanges;
         m_st.lag = was.lag;
         m_st.lagCorrelation = was.lagCorrelation;
         m_st.lagRaw = was.lagRaw;
@@ -630,6 +650,7 @@ private:
     mutable std::mutex m_lock;
     Params m_p;
     Status m_st{ false, false, 0.03 };
+    uint8_t m_externalResync = 0;
     std::deque<Stamped> m_imu, m_opt;
     std::deque<Pair> m_pairs;
     double m_alpha = 0;
