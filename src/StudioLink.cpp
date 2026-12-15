@@ -256,12 +256,12 @@ HandStateSample StudioLink::HandState(int hand) const {
     return m_handState[hand & 1];
 }
 
-void StudioLink::SendRaw(const void* data, int size) {
+void StudioLink::SendToLoopback(int port, const void* data, int size) {
     std::lock_guard<std::mutex> g(m_sendLock);
     if (m_sendSocket == kNoSocket) return;
     sockaddr_in dst{};
     dst.sin_family = AF_INET;
-    dst.sin_port = htons(uint16_t(m_contextPort));
+    dst.sin_port = htons(uint16_t(port));
     dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     sendto(SOCKET(m_sendSocket), reinterpret_cast<const char*>(data), size, 0,
            reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
@@ -272,9 +272,9 @@ SourceOverride StudioLink::Override() const {
     return m_override;
 }
 
-void StudioLink::SendContext(const ContextPacket& pkt) { SendRaw(&pkt, int(sizeof(pkt))); }
+void StudioLink::SendContext(const ContextPacket& pkt) { SendToLoopback(m_contextPort, &pkt, int(sizeof(pkt))); }
 
-void StudioLink::SendSources(const SourceListPacket& pkt) { SendRaw(&pkt, int(sizeof(pkt))); }
+void StudioLink::SendSources(const SourceListPacket& pkt) { SendToLoopback(m_contextPort, &pkt, int(sizeof(pkt))); }
 
 void StudioLink::SendHaptic(int hand, float durationSeconds, float frequency, float amplitude) {
     HapticPacket p{};
@@ -286,7 +286,7 @@ void StudioLink::SendHaptic(int hand, float durationSeconds, float frequency, fl
     p.duration_s = durationSeconds;
     p.frequency_hz = frequency;
     p.amplitude = amplitude;
-    SendRaw(&p, int(sizeof(p)));
+    SendToLoopback(m_contextPort, &p, int(sizeof(p)));
 }
 
 } // namespace cf

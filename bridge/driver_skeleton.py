@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Hand skeletons for the Linux bridge's Skeleton tab, from the driver's context stream (CFOP).
+"""Hand skeletons for the WiVRn bridge's Skeleton tab, from the driver's context stream (CFOP).
 
 The Windows bridge reads the skeleton SteamVR tracks through OpenVR (OpenVRSkeletonSource). Here the CyberFinger
 driver in WiVRn already sends what it sees of the headset's hand tracking to the bridge, ~120 times a second

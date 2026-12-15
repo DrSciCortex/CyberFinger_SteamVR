@@ -3,7 +3,7 @@
 GUI application that connects CyberFinger BLE controllers to your PC
 in two modes:
 
-- **VR Mode** — forwards BLE input via UDP to the CyberFinger SteamVR driver
+- **VR Mode** — forwards BLE input via UDP to the CyberFinger driver in SteamVR or WiVRn
 - **Gamepad Mode** — combines left + right controllers into a virtual Xbox 360 gamepad
 
 ## Quick Start (from source)
@@ -12,6 +12,19 @@ in two modes:
 pip install -r requirements.txt
 python cyberfinger_gui.py
 ```
+
+## WiVRn on Windows
+
+Start a WiVRn server built with `WIVRN_CYBERFINGER_DIR` pointing to this checkout.
+Connect the Quest with hand tracking enabled, select **VR Mode (BLE→WiVRn)** and click **Start**.
+The bridge sends controller reports and IMUs to UDP 27015 on localhost. The Skeleton tab
+shows WiVRn's tracking, and UDP 27016 carries the skeleton and haptics back to the bridge.
+Run one VR driver at a time because SteamVR's CyberFinger driver uses these same ports.
+
+The WiVRn driver reads `%APPDATA%\CyberFinger\wivrn.json`. Its defaults work with the bridge.
+[Settings and controls](../bridge_linux/wivrn/README.md) and the
+[example configuration](../bridge_linux/wivrn/wivrn.example.json) are shared with Linux.
+Windows saves the WiVRn IMU calibration under `%LOCALAPPDATA%\CyberFinger\WiVRn`.
 
 ## Building the Installer
 

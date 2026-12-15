@@ -17,18 +17,23 @@
 //    given back, CFOP, CFHP and FluxActions out, the settings file read again.
 // ═══════════════════════════════════════════════════════════════════════════
 
-#include <arpa/inet.h>
 #include <chrono>
+#include <filesystem>
+#ifdef _WIN32
+#include <winsock2.h>
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <netinet/in.h>
 #include <string>
-#include <sys/socket.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
 #include "CfConfig.h"
 #include "CfDriver.h"
@@ -402,9 +407,9 @@ static void TestPoses() {
             tOpt += 1.0 / 90;
             if (t < lostAt) {
                 hand.OnGrip(t + 0.020, t, t, Tracked(optical(t + 0.020)));
-                TrackedPose far = Tracked(optical(t + 0.045));
-                far.pose.q = QuatFromEulerXYZDeg(170 * std::sin(40 * t), 90, 0);
-                hand.OnGrip(t + 0.045, t, t, far);
+                TrackedPose longerPrediction = Tracked(optical(t + 0.045));
+                longerPrediction.pose.q = QuatFromEulerXYZDeg(170 * std::sin(40 * t), 90, 0);
+                hand.OnGrip(t + 0.045, t, t, longerPrediction);
             } else {
                 hand.OnGrip(t + 0.020, t, t, TrackedPose{});              // the headset lost the hand
             }
@@ -499,29 +504,43 @@ static void TestPoses() {
 // ── 5. the driver over UDP ─────────────────────────────────────────────────
 
 struct Udp {
-    int fd = -1;
+#ifdef _WIN32
+    using Socket = SOCKET;
+    static constexpr Socket invalid = INVALID_SOCKET;
+    static void Close(Socket s) { ::closesocket(s); }
+#else
+    using Socket = int;
+    static constexpr Socket invalid = -1;
+    static void Close(Socket s) { ::close(s); }
+#endif
+    Socket fd = invalid;
     explicit Udp(int port = 0) {
         fd = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32
+        DWORD timeout = 20;
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+#else
         timeval tv{ 0, 20000 };
         ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+#endif
         if (port) {
             sockaddr_in a{};
             a.sin_family = AF_INET;
             a.sin_port = htons(uint16_t(port));
             a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) {
-                ::close(fd);
-                fd = -1;
+                Close(fd);
+                fd = invalid;
             }
         }
     }
-    ~Udp() { if (fd >= 0) ::close(fd); }
+    ~Udp() { if (fd != invalid) Close(fd); }
     void Send(int port, const void* data, size_t size) const {
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_port = htons(uint16_t(port));
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        ::sendto(fd, data, size, 0, reinterpret_cast<sockaddr*>(&a), sizeof(a));
+        ::sendto(fd, static_cast<const char*>(data), int(size), 0, reinterpret_cast<sockaddr*>(&a), sizeof(a));
     }
     // Every datagram that arrives within `seconds`.
     std::vector<std::vector<uint8_t>> Drain(double seconds) const {
@@ -529,7 +548,7 @@ struct Udp {
         const double end = NowSeconds() + seconds;
         uint8_t buf[4096];
         while (NowSeconds() < end) {
-            const ssize_t n = ::recv(fd, buf, sizeof(buf), 0);
+            const auto n = ::recv(fd, reinterpret_cast<char*>(buf), sizeof(buf), 0);
             if (n > 0) out.emplace_back(buf, buf + n);
         }
         return out;
@@ -547,8 +566,8 @@ static void TestDriver(const std::string& dir) {
     };
     writeConfig(true);
     Udp fromDriver(context), fluxIn(fluxPort), bridge;
-    CHECK(fromDriver.fd >= 0 && fluxIn.fd >= 0);
-    if (fromDriver.fd < 0 || fluxIn.fd < 0) return;      // the test ports are taken
+    CHECK(fromDriver.fd != Udp::invalid && fluxIn.fd != Udp::invalid);
+    if (fromDriver.fd == Udp::invalid || fluxIn.fd == Udp::invalid) return;      // the test ports are taken
 
     Driver driver(configPath, dir);
     CHECK(driver.GetConfig().listenPort == listen && driver.ConfigGeneration() == 1);
@@ -687,7 +706,11 @@ static void TestDriver(const std::string& dir) {
 }
 
 int main(int argc, char** argv) {
-    std::string dir = "/tmp";
+#ifdef _WIN32
+    WSADATA winsock;
+    if (WSAStartup(MAKEWORD(2, 2), &winsock) != 0) return 1;
+#endif
+    std::string dir = std::filesystem::temp_directory_path().string();
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "-v") g_verbose = true;
         else dir = argv[i];
@@ -698,6 +721,9 @@ int main(int argc, char** argv) {
     TestGestures();
     TestPoses();
     TestDriver(dir);
+#ifdef _WIN32
+    WSACleanup();
+#endif
     if (g_failures) {
         std::printf("%d check(s) failed\n", g_failures);
         return 1;

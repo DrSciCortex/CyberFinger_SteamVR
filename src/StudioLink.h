@@ -62,6 +62,7 @@ public:
     CyberFingerState CyberFinger(int hand) const;
     HandStateSample HandState(int hand) const;
     SourceOverride Override() const;
+    void SendToLoopback(int port, const void* data, int size);
     void SendContext(const ContextPacket& pkt);
     void SendSources(const SourceListPacket& pkt);
     void SendHaptic(int hand, float durationSeconds, float frequency, float amplitude);
@@ -83,7 +84,6 @@ private:
     intptr_t m_sendSocket = -1;
     std::mutex m_sendLock;
     uint32_t m_hapticSeq[2] = {};
-    void SendRaw(const void* data, int size);
 
     mutable std::mutex m_lock;
     CyberFingerState      m_cyberFinger[2];

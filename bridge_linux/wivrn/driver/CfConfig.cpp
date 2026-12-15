@@ -34,10 +34,15 @@ uint16_t ButtonMask(const std::string& names, std::string* unknown) {
 }
 
 std::string DefaultConfigPath() {
+#ifdef _WIN32
+    const char* appData = std::getenv("APPDATA");
+    return appData && *appData ? std::string(appData) + "/CyberFinger/wivrn.json" : std::string();
+#else
     const char* xdg = std::getenv("XDG_CONFIG_HOME");
     if (xdg && *xdg) return std::string(xdg) + "/cyberfinger/wivrn.json";
     const char* home = std::getenv("HOME");
     return home && *home ? std::string(home) + "/.config/cyberfinger/wivrn.json" : std::string();
+#endif
 }
 
 namespace {

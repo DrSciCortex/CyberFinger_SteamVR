@@ -9,6 +9,13 @@
 cmake_minimum_required(VERSION 3.16)
 project(cyberfinger_wivrn_tests LANGUAGES CXX)
 
+if(MSVC)
+    add_compile_options(/W4 /utf-8)
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
+else()
+    add_compile_options(-Wall -Wextra)
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -26,18 +33,15 @@ add_library(cyberfinger_driver STATIC
 )
 target_include_directories(cyberfinger_driver PUBLIC driver "${CF_SRC}")
 target_compile_definitions(cyberfinger_driver PUBLIC CF_NO_OPENVR)
-target_compile_options(cyberfinger_driver PRIVATE -Wall -Wextra)
 target_link_libraries(cyberfinger_driver PUBLIC nlohmann_json::nlohmann_json Threads::Threads)
 
 enable_testing()
 add_executable(wivrn_driver_tests tests/wivrn_driver_tests.cpp)
-target_compile_options(wivrn_driver_tests PRIVATE -Wall -Wextra)
 target_link_libraries(wivrn_driver_tests PRIVATE cyberfinger_driver)
 add_test(NAME wivrn_driver_tests COMMAND wivrn_driver_tests "${CMAKE_CURRENT_BINARY_DIR}")
 
 # The driver on its UDP ports with made-up hands, to try the bridge against without a headset.
 add_executable(wivrn_driver_sim tests/wivrn_driver_sim.cpp)
-target_compile_options(wivrn_driver_sim PRIVATE -Wall -Wextra)
 target_link_libraries(wivrn_driver_sim PRIVATE cyberfinger_driver)
 
 # The settings section the WiVRn dashboard gets (dashboard/), driven without the dashboard. Needs Qt 6 and KDE

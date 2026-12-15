@@ -32,6 +32,7 @@ import flux_actions   # FluxAction1..42 of the MoreFluxActions mod
 import pink_button    # the right pink button: Windows microphone mute or a FluxAction
 import tap_gesture    # a triple tap on the joint IMU: resync the driver's IMU fusion
 import bridge_version  # "v2.2.1 (<commit>)" for the header
+from driver_skeleton import DriverSkeletonSource
 from driver_link import DriverLink          # driver → bridge: haptic requests, driver status
 from source_override import OverrideRow, OverrideSetting   # the hand tracking override (any skeleton source)
 from haptics_view import describe as describe_haptic, draw_haptic_meter
@@ -168,9 +169,12 @@ BUTTON_NAMES = {
 }
 
 
-def _black_hold_seconds():
-    """The driver's black-button long press (black_hold_ms in SteamVR's settings, 800 ms by default; 0 = none)."""
+def _black_hold_seconds(wivrn=False):
+    """Read black_hold_ms from the selected runtime’s driver settings (800 ms by default)."""
     try:
+        if wivrn:
+            with open(os.path.join(os.environ.get("APPDATA", ""), "CyberFinger", "wivrn.json"), encoding="utf-8") as f:
+                return max(0, int(json.load(f).get("black_hold_ms", 800))) / 1000.0
         with open(os.path.join(os.environ.get("LOCALAPPDATA", ""), "openvr", "openvrpaths.vrpath"),
                   encoding="utf-8") as f:
             config_dirs = json.load(f).get("config", [])
@@ -182,9 +186,6 @@ def _black_hold_seconds():
     except (OSError, ValueError, TypeError, AttributeError):
         pass
     return 0.8
-
-
-BLACK_HOLD_S = _black_hold_seconds()
 
 
 def linear_accel_ms2(quat, accel_raw):
@@ -659,7 +660,7 @@ class BLEManager:
 # ── VR Mode (UDP forwarding) ─────────────────────────────────────────────
 
 class VRMode:
-    """CyberFinger → SteamVR driver: per BLE report one CFG2 packet (see cf_protocol.py) and, when the CyberFinger has
+    """CyberFinger → VR driver: per BLE report one CFG2 packet (see cf_protocol.py) and, when the CyberFinger has
     IMUs, one CFIM packet with their raw slots (the driver's own IMU fusion, and its captures)."""
 
     STICK_DEADZONE = 0.12
@@ -2030,14 +2031,11 @@ class CyberFingerApp:
         # Config gate ("skeleton_enabled": false in settings.json) exists so
         # the OpenVR client can be ruled in/out when debugging SteamVR-side
         # trouble without touching code.
-        self.skeleton = (create_skeleton_source(
-                             self.log, self._config.get("skeleton_bisect", False))
-                         if self._config.get("skeleton_enabled", True) else None)
+        self.skeleton = None
+        self._wivrn = None
 
         self._build_ui()
-
-        if self.skeleton:
-            self.skeleton.start()
+        self._select_runtime()
 
         # System tray icon
         self._tray_icon = None
@@ -2238,9 +2236,11 @@ class CyberFingerApp:
         self.mode_var = tk.StringVar(value=self._config.get("mode", "vr"))
         radio_frame = ttk.Frame(ctrl_frame)
         radio_frame.pack(side=tk.LEFT)
-        for text, value in (("VR Mode (BLE→SteamVR)", "vr"), ("Gamepad Mode (BLE→Xbox 360, Resonite)", "gamepad"),
+        for text, value in (("VR Mode (BLE→SteamVR)", "vr"), ("VR Mode (BLE→WiVRn)", "wivrn"),
+                            ("Gamepad Mode (BLE→Xbox 360, Resonite)", "gamepad"),
                             ("Gamepad Mode (BLE→Xbox 360, VRChat)", "gamepad_vrc")):
-            radio = ttk.Radiobutton(radio_frame, text=text, variable=self.mode_var, value=value)
+            radio = ttk.Radiobutton(radio_frame, text=text, variable=self.mode_var, value=value,
+                                    command=self._mode_selected)
             radio.pack(anchor=tk.W)
             Tooltip(radio, TIPS[value])
 
@@ -2288,7 +2288,7 @@ class CyberFingerApp:
         pink_label.pack(side=tk.LEFT)
         Tooltip(pink_label, TIPS["pink"])
         self.pink_mode_var = tk.StringVar(value=self._config.get("right_pink", "steamvr"))
-        for label, value in (("SteamVR", "steamvr"), ("mic mute", "mic"), ("FluxAction", "flux")):
+        for label, value in (("VR driver", "steamvr"), ("mic mute", "mic"), ("FluxAction", "flux")):
             radio = ttk.Radiobutton(pink_frame, text=label, style="Small.TRadiobutton",
                                     variable=self.pink_mode_var, value=value, command=self._on_pink_changed)
             radio.pack(side=tk.LEFT)
@@ -2390,7 +2390,7 @@ class CyberFingerApp:
                                      command=self._start_stream)
         self.stream_btn.place(in_=self.tabs, relx=1.0, y=0, anchor=tk.NE)
         Tooltip(self.stream_btn, TIPS["stream"])
-        self.stream_view = StreamView(self.root, "Consolas", BLACK_HOLD_S)
+        self.stream_view = StreamView(self.root, "Consolas", 0.8)
 
         self._on_pink_changed()
 
@@ -2456,8 +2456,9 @@ class CyberFingerApp:
         skeletons = None
         if sk is not None and sk.connected:
             poses = sk.pose_info
-            skeletons = ((sk.hands[0], sk.status, poses[0], poses[1], None),      # no driver mode to show here
-                         (sk.hands[1], sk.status, poses[1], poses[0], None))
+            modes = sk.modes if self._wivrn else (None, None)
+            skeletons = ((sk.hands[0], sk.status, poses[0], poses[1], modes[0]),
+                         (sk.hands[1], sk.status, poses[1], poses[0], modes[1]))
         self.stream_view.draw((self.ble.left, self.ble.right), (self._haptic_state(0), self._haptic_state(1)),
                               (self.left_panel.pink_text, self.right_panel.pink_text), skeletons)
 
@@ -2513,6 +2514,29 @@ class CyberFingerApp:
         self.slimevr = None
         self.log("SlimeVR: forwarding stopped")
 
+    def _mode_selected(self):
+        if self.active_mode is None:
+            self._select_runtime()
+
+    def _select_runtime(self):
+        wivrn = self.mode_var.get() == "wivrn"
+        if wivrn == self._wivrn:
+            return
+        if self.skeleton:
+            self.skeleton.stop()
+        self._wivrn = wivrn
+        hold = _black_hold_seconds(wivrn)
+        for panel in (self.left_panel, self.right_panel, *self.stream_view.hands):
+            panel.black_hold_s = hold
+        self.left_panel.pink_label = "PINK→menu" if wivrn else None
+        self.skeleton = None
+        if self._config.get("skeleton_enabled", True):
+            self.skeleton = (DriverSkeletonSource(lambda: self.driver_link) if wivrn else
+                             create_skeleton_source(self.log, self._config.get("skeleton_bisect", False)))
+            if self.skeleton:
+                self.skeleton.start()
+        self._place_advanced()
+
     def _start_bridge(self):
         if self.active_mode:
             return  # Already running
@@ -2533,7 +2557,8 @@ class CyberFingerApp:
         self._config["slimevr_body_imu"] = self.slimevr_body_var.get()
         self._save_config()
 
-        if mode == "vr":
+        self._select_runtime()
+        if mode in ("vr", "wivrn"):
             self.active_mode = self.vr_mode
         elif mode == "gamepad":
             self.gamepad_mode = GamepadMode()
@@ -2569,6 +2594,7 @@ class CyberFingerApp:
         self.active_mode = None
         self._stop_slimevr()
         self._stop_driver_link()
+        self._select_runtime()
 
         self.start_btn.configure(state=tk.NORMAL)
         self.stop_btn.configure(state=tk.DISABLED)
@@ -2600,7 +2626,7 @@ class CyberFingerApp:
 
     def _place_advanced(self):
         """Show or hide the advanced options: the hand tracking override row, above the skeletons."""
-        if self.show_advanced_var.get():
+        if self.show_advanced_var.get() and not self._wivrn:
             self.override_row.frame.pack(fill=tk.X, pady=(8, 0), before=self.skeleton_area)
         else:
             self.override_row.frame.pack_forget()
@@ -2622,13 +2648,14 @@ class CyberFingerApp:
     def _override_tick(self):
         """UI thread, once a second: send the override to the driver (VR mode only; it lapses there without it) and
         show the driver's source list."""
-        if self.active_mode is self.vr_mode:
+        if self.active_mode is self.vr_mode and not self._wivrn:
             self.vr_mode.send_override(*self._override_wanted())
         self.override_row.refresh(self.driver_link.sources() if self.driver_link is not None else None)
 
     def _start_driver_link(self):
         if self.driver_link is None:
-            self.driver_link = DriverLink(on_haptic=self._on_haptic, log=self.log)
+            self.driver_link = DriverLink(on_haptic=self._on_haptic, log=self.log,
+                                          name="WiVRn driver" if self._wivrn else "SteamVR driver")
         self.driver_link.start()
 
     def _stop_driver_link(self):
@@ -2651,7 +2678,7 @@ class CyberFingerApp:
         """Any thread: ask the driver to resync both hands' IMU fusion (the heading is fitted again from the next
         views, in about half a second). A triple tap is confirmed on that CyberFinger: two short pulses."""
         if self.active_mode is not self.vr_mode:
-            self.log("Resync IMU: only in VR mode (it's the SteamVR driver's fusion)")
+            self.log("Resync IMU: only in VR mode (it uses the VR driver's fusion)")
             return
         # Only some hardware revisions have the joint IMU (the fusion's sensor); without it the headset alone turns
         # the hand and there's nothing to resync.
@@ -2740,6 +2767,8 @@ class CyberFingerApp:
 
         # Only what's showing is redrawn: the stream view, or the visible tab.
         tab = "stream" if self._stream_mode else self._current_tab()
+        if self._wivrn and self.skeleton and tab in ("skeleton", "stream"):
+            self.skeleton.update()
         if tab == "stream":
             self._draw_stream()
         if self.ble and tab == "hands":
@@ -2840,6 +2869,8 @@ TIPS = {
           "The CyberFingers become two hand controllers: their buttons, stick and trigger, with the hand pose and fingers "
           "from the headset's hand tracking, the rotation from the CyberFinger's joint IMU (where fitted), app vibration "
           "(where fitted), and the pink buttons. Needs the CyberFinger driver installed and SteamVR running.",
+    "wivrn": "Forward both CyberFingers to the WiVRn server on this PC. Connect the headset with hand tracking "
+             "enabled. Close SteamVR so WiVRn can receive the bridge's UDP packets.",
     "gamepad": "CyberFingers → a virtual Xbox 360 controller laid out for Resonite, without SteamVR: desktop mode, or "
                "alongside other controllers.\n\nOnly buttons and sticks: no hand tracking, no vibration from apps, "
                "no pink-button functions. Needs the ViGEmBus driver (the vgamepad package installs it).",
@@ -2857,11 +2888,11 @@ TIPS = {
             "VRChat, Discord). The CyberFinger confirms: pulses when muted, one buzz when live (CyberFingers with a motor).\n\n"
             "FluxAction: presses a FluxAction in Resonite instead, for your own ProtoFlux (needs the MoreFluxActions "
             "mod). The microphone is left alone, and nothing vibrates.\n\n"
-            "SteamVR (the default): hands the button to SteamVR (the right CyberFinger's Pink input), for the app's own "
+            "VR driver (the default): WiVRn uses its configured pink_right action. SteamVR exposes Pink for the app's own "
             "binding: VRChat's mute, with its microphone icon; in Resonite FluxAction42, which mutes with the "
             "MoreFluxActions mod (its MuteToggleAction, 42 by default). The bridge does nothing with it.\n\n"
             "Remembered across restarts.\n\n"
-            "(The left pink button opens the SteamVR dashboard.)",
+            "(The left pink button is the WiVRn menu input or the SteamVR dashboard.)",
     "pink_flux": "Which FluxAction (1-42) the right pink button presses, with FluxAction chosen. 42 by default: the "
                  "CyberFinger bindings leave it free.\n\nIn Resonite, a Dynamic Impulse Receiver tagged "
                  "FluxAction42.Pressed (or .Released) under your avatar reacts to it. Sent straight to the mod, "
@@ -2912,6 +2943,7 @@ class HandPanel:
         self._on_test_haptic = on_test_haptic
         self._pink_until = 0.0       # the pink click, shown lit until then
         self._black_since = None     # the black button held since then (its long press)
+        self.black_hold_s = 0.8
         self.pink_label = None       # the pink button's row, when not the default PINK→dash / PINK→mic
         self.canvas.bind("<Button-1>", self._on_click)
 
@@ -3027,12 +3059,12 @@ class HandPanel:
         held = now - self._black_since if self._black_since is not None else 0.0
         by = btn_y_start + 7 * btn_spacing
         px0, px1 = btn_x + 52, btn_x + 112
-        on = BLACK_HOLD_S > 0 and held >= BLACK_HOLD_S
+        on = self.black_hold_s > 0 and held >= self.black_hold_s
         c.create_rectangle(px0, by - 6, px1, by + 6, fill=COLOR_BG, outline=COLOR_ACCENT if on else COLOR_BG3)
         if on:
             c.create_rectangle(px0, by - 6, px1, by + 6, fill=COLOR_ACCENT, outline=COLOR_ACCENT)
-        elif held > 0 and BLACK_HOLD_S > 0:
-            c.create_rectangle(px0, by - 6, px0 + int((px1 - px0) * held / BLACK_HOLD_S), by + 6,
+        elif held > 0 and self.black_hold_s > 0:
+            c.create_rectangle(px0, by - 6, px0 + int((px1 - px0) * held / self.black_hold_s), by + 6,
                                fill=COLOR_BG3, outline="")
         c.create_text((px0 + px1) // 2, by, text=f"HOLD·FA{1 if is_left else 2}",
                      fill="white" if on else COLOR_FG_DIM, font=("Consolas", 7))

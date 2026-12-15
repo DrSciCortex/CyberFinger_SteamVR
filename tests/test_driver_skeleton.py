@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-only
 
-"""Tests for bridge_linux/driver_skeleton.py: the Linux bridge's Skeleton tab, fed from the driver's context
+"""Tests for bridge/driver_skeleton.py: the WiVRn bridge's Skeleton tab, fed from the driver's context
 stream (CFOP) instead of OpenVR. Synthetic packets, laid out as src/Protocol.h's ContextPacket.
 python -m unittest discover -s tests"""
 

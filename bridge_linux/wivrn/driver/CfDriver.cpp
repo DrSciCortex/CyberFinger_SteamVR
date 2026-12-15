@@ -8,19 +8,13 @@
 // ═══════════════════════════════════════════════════════════════════════════
 
 #include "CfDriver.h"
-#include <arpa/inet.h>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
-#include <netinet/in.h>
 #include <sstream>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include "TrackingTrust.h"
 #include "Utils.h"
 
@@ -61,20 +55,25 @@ void ToFloats(const Vec3& v, float out[3]) {
     out[0] = float(v.x); out[1] = float(v.y); out[2] = float(v.z);
 }
 
-// The file's modification time in ns, -2 if there is none.
+// Compare native filesystem clock ticks; converting Windows file times to ns can overflow.
 int64_t FileStamp(const std::string& path) {
-    struct stat st{};
-    if (path.empty() || ::stat(path.c_str(), &st) != 0) return -2;
-    return int64_t(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+    std::error_code ec;
+    const auto stamp = std::filesystem::last_write_time(path, ec);
+    return ec ? -2 : stamp.time_since_epoch().count();
 }
 
 } // namespace
 
 std::string DefaultStatePath() {
+#ifdef _WIN32
+    const char* local = std::getenv("LOCALAPPDATA");
+    return local && *local ? std::string(local) + "/CyberFinger/WiVRn" : std::string();
+#else
     const char* xdg = std::getenv("XDG_STATE_HOME");
     if (xdg && *xdg) return std::string(xdg) + "/cyberfinger";
     const char* home = std::getenv("HOME");
     return home && *home ? std::string(home) + "/.local/state/cyberfinger" : std::string();
+#endif
 }
 
 Driver::Driver(std::string configPath, std::string statePath)
@@ -97,12 +96,6 @@ Driver::Driver(std::string configPath, std::string statePath)
     const Config cfg = GetConfig();
     m_link.Start(cfg.listenPort, cfg.contextPort, cfg.loopbackOnly, cfg.legacy5bit);
 
-    const int s = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    if (s >= 0) {
-        ::fcntl(s, F_SETFL, ::fcntl(s, F_GETFL, 0) | O_NONBLOCK);
-        m_fluxSocket = s;
-    }
-
     m_run = true;
     m_thread = std::thread(&Driver::Run, this);
     DriverLog("CyberFinger driver for WiVRn started (%s)\n", cfg.active ? "active" : "switched off in its settings");
@@ -113,7 +106,6 @@ Driver::~Driver() {
     if (m_thread.joinable()) m_thread.join();
     m_link.Stop();
     if (m_imuCalDirty) SaveImuCalibration();
-    if (m_fluxSocket >= 0) ::close(int(m_fluxSocket));
 }
 
 Config Driver::GetConfig() const {
@@ -248,14 +240,10 @@ void Driver::PollConfig(bool first) {
 
 void Driver::SendFlux(int action, bool pressed) {
     const int port = GetConfig().fluxPort;
-    if (m_fluxSocket < 0 || port <= 0) return;
+    if (port <= 0) return;
     char text[48];
     const int n = std::snprintf(text, sizeof(text), "FluxAction%d.%s", action, pressed ? "Pressed" : "Released");
-    sockaddr_in dst{};
-    dst.sin_family = AF_INET;
-    dst.sin_port = htons(uint16_t(port));
-    dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    ::sendto(int(m_fluxSocket), text, size_t(n), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst));
+    m_link.SendToLoopback(port, text, n);
 }
 
 // The context stream, as the SteamVR driver sends it: the bridge shows the driver's state from it and draws the
@@ -375,7 +363,10 @@ void Driver::SaveImuCalibration() {
                          c.mount.y, c.mount.z, c.lag * 1e3, c.residualDeg);
     }
     const bool ok = std::fclose(f) == 0;
-    if (ok && std::rename(tmp.c_str(), path.c_str()) == 0) m_imuCalDirty = false;
+    if (ok) {
+        std::filesystem::rename(tmp, path, ec);
+        if (!ec) m_imuCalDirty = false;
+    }
     if (m_imuCalDirty) DriverLog("IMU calibration: cannot replace %s\n", path.c_str());
 }
 

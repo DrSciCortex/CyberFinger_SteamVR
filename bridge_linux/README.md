@@ -255,7 +255,7 @@ See the [VRChat OSC-as-input docs](https://docs.vrchat.com/docs/osc-as-input-con
 
 ```
 cyberfinger_gui_linux.py    Main application
-driver_skeleton.py          The Skeleton tab's hands, from the driver's status stream
+../bridge/driver_skeleton.py  The Skeleton tab's hands, from the driver's status stream
 requirements.txt            Python dependencies
 wivrn/                      The CyberFinger driver for WiVRn (VR Mode)
 build_resonite_mods.sh      Builds the Resonite mods from their repositories, and installs them

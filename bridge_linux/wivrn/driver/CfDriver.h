@@ -78,7 +78,6 @@ private:
     std::atomic<bool> m_run{ false };
     double   m_nextConfigPoll = 0, m_nextContext = 0, m_nextStatus = 0;
     uint32_t m_contextSeq = 0;
-    intptr_t m_fluxSocket = -1;
     bool     m_loggedHaptic[2] = {};
 
     // The IMU calibration carried across sessions (src/ServerProvider.cpp has the same for SteamVR).
